@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { Alert, App, Badge, Button, Card, Descriptions, Input, Space, Switch, Table, Tag, Tooltip, Typography } from 'antd';
-import { ArrowDown, ArrowLeft, ArrowUp, CheckCircle2, ChevronsDown, ChevronsUp, Download, Link2, ListMusic, Pencil, Plus, RefreshCw, Trash2, Upload } from 'lucide-react';
+import { ArrowDown, ArrowLeft, ArrowUp, CheckCircle2, ChevronsDown, ChevronsUp, Download, Link2, ListMusic, Pencil, Plus, Radio as RadioIcon, RefreshCw, Trash2, Upload } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { ChannelLogo } from '../../components/ChannelLogo';
@@ -11,7 +11,7 @@ import { StatusTag } from '../../components/StatusTag';
 import { entryBase, useAction, useInvalidateCatalog } from '../../hooks/queries';
 import { api, errorMessage } from '../../services/api';
 import type { ContentType, Entry, PlaylistOverview } from '../../types';
-import { fmtAgo, fmtDate, shortSha } from '../../utils/format';
+import { fmtAgo, fmtDate, fmtSource, shortSha } from '../../utils/format';
 import { ImportWizard } from './ImportWizard';
 import { PlayButton } from '../../player/PlayButton';
 import { PlaylistMetaModal, showValidation, validatePlaylist } from './PlaylistsPage';
@@ -28,7 +28,7 @@ export function PlaylistDetailPage() {
   const [editing, setEditing] = useState<Entry | null>(null);
   const [adding, setAdding] = useState<ContentType | null>(null);
   const [meta, setMeta] = useState(false);
-  const [importing, setImporting] = useState<{ url?: string } | null>(null);
+  const [importing, setImporting] = useState<{ url?: string; rb?: boolean } | null>(null);
 
   const move = useAction(({ e, to }: { e: Entry; to: number }) => api.post(`${entryBase(e.type)}/${e.uid}/move`, { toIndex: to }));
   const toggle = useAction(({ e }: { e: Entry }) => api.patch(`${entryBase(e.type)}/${e.uid}/state`, { disabled: !e.disabled }));
@@ -71,13 +71,23 @@ export function PlaylistDetailPage() {
             <Button icon={<ArrowLeft size={15} />} onClick={() => nav('/playlists')}>Back</Button>
             <Button icon={<Pencil size={15} />} onClick={() => setMeta(true)}>Details</Button>
             <Button icon={<Upload size={15} />} onClick={() => setImporting({})}>Import</Button>
-            {data?.source ? (
+            {data?.source && data.source.kind !== 'radio-browser' ? (
               <Tooltip title={`Download ${data.source.url} again and review the changes`}>
                 <Button icon={<RefreshCw size={15} />} onClick={() => setImporting({ url: data.source!.url })}>Update from link</Button>
               </Tooltip>
             ) : (
               <Button icon={<Link2 size={15} />} onClick={() => setImporting({ url: '' })}>Import from link</Button>
             )}
+            {canAddRadio &&
+              (data?.source?.kind === 'radio-browser' ? (
+                <Tooltip title={`${fmtSource(data.source)}: load again and review the changes`}>
+                  <Button icon={<RefreshCw size={15} />} onClick={() => setImporting({ rb: true })}>Update from Radio Browser</Button>
+                </Tooltip>
+              ) : (
+                <Tooltip title="Add stations from the Radio Browser directory (Ukrainian or English-language)">
+                  <Button icon={<RadioIcon size={15} />} onClick={() => setImporting({ rb: true })}>Radio Browser</Button>
+                </Tooltip>
+              ))}
             <Button icon={<Download size={15} />} href={`/api/playlists/${id}/export`}>Export</Button>
             <Button icon={<CheckCircle2 size={15} />} onClick={async () => data && showValidation(modal, await validatePlaylist(id), data.name)}>Validate</Button>
             {canAddTv && <Button type="primary" icon={<Plus size={15} />} onClick={() => setAdding('TV')}>TV channel</Button>}
@@ -98,8 +108,12 @@ export function PlaylistDetailPage() {
             <Descriptions.Item label="Last commit">{data.lastModified ? <a href={data.lastModified.url} target="_blank" rel="noreferrer noopener">{shortSha(data.lastModified.sha)} · {fmtDate(data.lastModified.date)}</a> : '—'}</Descriptions.Item>
             <Descriptions.Item label="Public URL"><a href={data.url} target="_blank" rel="noreferrer noopener" className="small">raw.githubusercontent.com ↗</a></Descriptions.Item>
             {data.source && (
-              <Descriptions.Item label="Source link" span={4}>
-                <Typography.Text className="mono small" copyable={{ text: data.source.url }}>{data.source.url}</Typography.Text>
+              <Descriptions.Item label={data.source.kind === 'radio-browser' ? 'Source' : 'Source link'} span={4}>
+                {data.source.kind === 'radio-browser' ? (
+                  <span className="small">{fmtSource(data.source)}</span>
+                ) : (
+                  <Typography.Text className="mono small" copyable={{ text: data.source.url }}>{data.source.url}</Typography.Text>
+                )}
                 <span className="muted small"> · last import {fmtAgo(data.source.lastImportAt)} by {data.source.user}</span>
               </Descriptions.Item>
             )}
@@ -169,7 +183,7 @@ export function PlaylistDetailPage() {
         <EntryFormModal kind={editing?.type ?? adding!} open entry={editing} defaultPlaylistId={id} onClose={() => { setEditing(null); setAdding(null); }} />
       )}
       <PlaylistMetaModal playlist={meta ? (data ?? null) : null} creating={false} onClose={() => setMeta(false)} />
-      <ImportWizard open={!!importing} playlistId={id} url={importing?.url} onClose={() => setImporting(null)} />
+      <ImportWizard open={!!importing} playlistId={id} url={importing?.url} radioBrowser={importing?.rb} onClose={() => setImporting(null)} />
     </>
   );
 }

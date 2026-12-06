@@ -106,7 +106,10 @@ export interface PlaylistOverview {
   isNew: boolean;
   /** Link the playlist was last imported from (admin-only, not published). */
   source: {
+    /** 'url' (default) = an M3U link; 'radio-browser' = the Radio Browser directory. */
+    kind?: 'url' | 'radio-browser';
     url: string;
+    radioBrowser?: RadioBrowserOptions;
     lastImportAt: string;
     user: string;
     /** Source categories picked at the last import ('' = no category); absent = all. */
@@ -291,6 +294,13 @@ export interface Notification {
   message?: string;
   link?: string;
   read: boolean;
+}
+
+export interface RadioBrowserOptions {
+  preset: 'ua' | 'en';
+  limit: number;
+  /** English preset only; empty = any country. */
+  countries?: string[];
 }
 
 export interface ImportPreviewEntry {

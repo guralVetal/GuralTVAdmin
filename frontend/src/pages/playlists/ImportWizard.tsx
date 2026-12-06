@@ -1,13 +1,34 @@
-import { Alert, Button, Checkbox, Form, Input, Modal, Radio, Result, Segmented, Select, Space, Steps, Table, Tag, Tooltip, Typography, Upload } from 'antd';
-import { FileUp, Link2 } from 'lucide-react';
+import { Alert, Button, Checkbox, Form, Input, InputNumber, Modal, Radio, Result, Segmented, Select, Space, Steps, Table, Tag, Tooltip, Typography, Upload } from 'antd';
+import { FileUp, Link2, Radio as RadioIcon } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { useAction, usePlaylists } from '../../hooks/queries';
 import { api, errorMessage } from '../../services/api';
-import type { ImportPreview, ImportPreviewEntry } from '../../types';
+import type { ImportPreview, ImportPreviewEntry, PlaylistOverview, RadioBrowserOptions } from '../../types';
 
 const MAX_SIZE = 20 * 1024 * 1024;
 
-type Source = 'file' | 'url';
+type Source = 'file' | 'url' | 'radio-browser';
+
+interface Loaded {
+  name: string;
+  content: string;
+  size?: number;
+  /** Set for content downloaded from a link. */
+  sourceUrl?: string;
+  /** Set for content built from Radio Browser: the options as the server applied them. */
+  rb?: RadioBrowserOptions;
+  stations?: number;
+}
+
+const EN_COUNTRIES = ['US', 'GB', 'CA', 'AU', 'IE', 'NZ', 'ZA', 'IN', 'SG', 'PH', 'JM', 'MT'];
+const RB_DEFAULTS: Record<RadioBrowserOptions['preset'], RadioBrowserOptions> = {
+  ua: { preset: 'ua', limit: 1000, countries: [] },
+  en: { preset: 'en', limit: 200, countries: ['US', 'GB', 'CA', 'AU', 'IE'] },
+};
+
+/** Identifies where content came from, to match it with the playlist's remembered source. */
+const loadedKey = (f: Loaded | null) => (f?.rb ? `rb:${f.rb.preset}` : (f?.sourceUrl ?? null));
+const savedKey = (s: PlaylistOverview['source']) => (!s ? null : s.kind === 'radio-browser' && s.radioBrowser ? `rb:${s.radioBrowser.preset}` : s.url);
 type Mode = 'merge' | 'replace-groups' | 'replace';
 
 /** '' stands for entries without a category, both here and in the API. */
@@ -23,14 +44,29 @@ interface CategoryRow {
   isNew: boolean;
 }
 
-export function ImportWizard({ open, playlistId: initialPlaylist, url: initialUrl, onClose }: { open: boolean; playlistId?: string; url?: string; onClose: () => void }) {
+export function ImportWizard({
+  open,
+  playlistId: initialPlaylist,
+  url: initialUrl,
+  radioBrowser: initialRb,
+  onClose,
+}: {
+  open: boolean;
+  playlistId?: string;
+  url?: string;
+  /** Open with Radio Browser as the source. */
+  radioBrowser?: boolean;
+  onClose: () => void;
+}) {
+  const initialSource: Source = initialRb ? 'radio-browser' : initialUrl !== undefined ? 'url' : 'file';
   const { data: playlists } = usePlaylists();
   const [step, setStep] = useState(0);
   const [playlistId, setPlaylistId] = useState<string | undefined>(initialPlaylist);
-  const [source, setSource] = useState<Source>(initialUrl !== undefined ? 'url' : 'file');
+  const [source, setSource] = useState<Source>(initialSource);
   const [url, setUrl] = useState(initialUrl ?? '');
   const [fetching, setFetching] = useState(false);
-  const [file, setFile] = useState<{ name: string; content: string; sourceUrl?: string; size?: number } | null>(null);
+  const [file, setFile] = useState<Loaded | null>(null);
+  const [rb, setRb] = useState<RadioBrowserOptions>(RB_DEFAULTS.ua);
   const [preview, setPreview] = useState<ImportPreview | null>(null);
   const [selected, setSelected] = useState<number[]>([]);
   const [groups, setGroups] = useState<string[]>([]);
@@ -45,21 +81,34 @@ export function ImportWizard({ open, playlistId: initialPlaylist, url: initialUr
   useEffect(() => {
     if (!open) return;
     setPlaylistId(initialPlaylist);
-    setSource(initialUrl !== undefined ? 'url' : 'file');
+    setSource(initialSource);
     setUrl(initialUrl ?? '');
-  }, [open, initialPlaylist, initialUrl]);
+  }, [open, initialPlaylist, initialUrl, initialSource]);
+
+  const target = playlists?.find((p) => p.id === playlistId);
+  const savedSource = target?.source ?? null;
+  const canRadio = !target || target.type !== 'TV';
 
   // Pre-fill the remembered link of the chosen playlist.
   useEffect(() => {
-    const saved = playlists?.find((p) => p.id === playlistId)?.source?.url;
+    const saved = savedSource?.kind === 'radio-browser' ? undefined : savedSource?.url;
     if (open && source === 'url' && !url && saved) setUrl(saved);
-  }, [open, playlistId, playlists, source, url]);
+  }, [open, savedSource, source, url]);
+
+  // Pre-fill the remembered Radio Browser settings of the chosen playlist.
+  const savedRb = savedSource?.kind === 'radio-browser' ? savedSource.radioBrowser : undefined;
+  const savedRbJson = JSON.stringify(savedRb ?? null);
+  useEffect(() => {
+    if (open) setRb(savedRb ?? RB_DEFAULTS.ua);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, playlistId, savedRbJson]);
 
   const urlValid = /^https?:\/\/\S+$/i.test(url.trim());
 
-  // What was picked the last time this playlist was imported from the same link.
-  const savedSource = playlists?.find((p) => p.id === playlistId)?.source ?? null;
-  const remembered = savedSource && file?.sourceUrl && savedSource.url === file.sourceUrl ? savedSource : null;
+  // What was picked the last time this playlist was imported from the same link / Radio Browser preset.
+  const remembered = savedSource && loadedKey(file) && savedKey(savedSource) === loadedKey(file) ? savedSource : null;
+  const rbRequest: RadioBrowserOptions = rb.preset === 'ua' ? { preset: 'ua', limit: rb.limit } : { preset: 'en', limit: rb.limit, countries: rb.countries };
+  const rbLoaded = !!file?.rb && JSON.stringify(file.rb) === JSON.stringify({ ...RB_DEFAULTS[rb.preset], ...rbRequest });
 
   const categories = useMemo<CategoryRow[]>(() => {
     if (!preview) return [];
@@ -107,10 +156,27 @@ export function ImportWizard({ open, playlistId: initialPlaylist, url: initialUr
     }
   };
 
+  /** The server queries Radio Browser and returns the stations as M3U. */
+  const fetchRb = async (): Promise<Loaded | null> => {
+    setFetching(true);
+    setParseError(null);
+    try {
+      const { data } = await api.post<{ content: string; filename: string; size: number; stations: number; options: RadioBrowserOptions }>('/playlists/import/radio-browser', rbRequest);
+      const f: Loaded = { name: data.filename, content: data.content, size: data.size, rb: data.options, stations: data.stations };
+      setFile(f);
+      return f;
+    } catch (e) {
+      setParseError(errorMessage(e));
+      return null;
+    } finally {
+      setFetching(false);
+    }
+  };
+
   const apply = useAction(
     () =>
       api
-        .post('/playlists/import', { playlistId, content: file!.content, filename: file!.name, mode, selected, groups, confirmReplace: mode === 'merge' ? undefined : confirmReplace, group: group || undefined, sourceUrl: file!.sourceUrl })
+        .post('/playlists/import', { playlistId, content: file!.content, filename: file!.name, mode, selected, groups, confirmReplace: mode === 'merge' ? undefined : confirmReplace, group: group || undefined, sourceUrl: file!.sourceUrl, radioBrowser: file!.rb })
         .then((r) => r.data as { added: number; skipped: number; removed: number }),
   );
 
@@ -136,7 +202,10 @@ export function ImportWizard({ open, playlistId: initialPlaylist, url: initialUr
 
   const analyse = async () => {
     // In link mode, (re)download unless the loaded content already belongs to this link.
-    const f = source === 'url' ? (file?.sourceUrl === url.trim() ? file : await fetchUrl()) : file;
+    const f =
+      source === 'url' ? (file?.sourceUrl === url.trim() ? file : await fetchUrl())
+      : source === 'radio-browser' ? (rbLoaded ? file : await fetchRb())
+      : file;
     if (!f) return;
     setLoading(true);
     setParseError(null);
@@ -145,7 +214,7 @@ export function ImportWizard({ open, playlistId: initialPlaylist, url: initialUr
       setPreview(data);
       // Pre-select what was picked last time from this link; otherwise every category.
       const keys = [...new Set(data.entries.map((e) => e.group ?? ''))];
-      const saved = savedSource && savedSource.url === f.sourceUrl ? savedSource.groups : undefined;
+      const saved = savedSource && savedKey(savedSource) === loadedKey(f) ? savedSource.groups : undefined;
       setGroups(saved ? keys.filter((k) => saved.includes(k)) : keys);
       setStep(1);
     } catch (e) {
@@ -220,10 +289,46 @@ export function ImportWizard({ open, playlistId: initialPlaylist, url: initialUr
               options={[
                 { value: 'file', label: <Space size={6}><FileUp size={14} />File</Space> },
                 { value: 'url', label: <Space size={6}><Link2 size={14} />Link (URL)</Space> },
+                ...(canRadio || source === 'radio-browser' ? [{ value: 'radio-browser' as const, label: <Space size={6}><RadioIcon size={14} />Radio Browser</Space> }] : []),
               ]}
             />
           </Form.Item>
-          {source === 'url' ? (
+          {source === 'radio-browser' ? (
+            <>
+              {!canRadio && <Alert type="warning" showIcon style={{ marginBottom: 12 }} message="This is a TV-only playlist. Choose a radio or mixed playlist for Radio Browser stations." />}
+              <Form.Item
+                label="Stations"
+                help="Taken from the Radio Browser directory (radio-browser.info): only stations that passed its last check, the most voted first. You choose categories and stations on the next steps."
+              >
+                <Radio.Group
+                  value={rb.preset}
+                  onChange={(e) => { const preset = e.target.value as RadioBrowserOptions['preset']; setRb(savedRb && savedRb.preset === preset ? savedRb : RB_DEFAULTS[preset]); }}
+                >
+                  <Space direction="vertical">
+                    <Radio value="ua">Ukrainian: stations from Ukraine and in the Ukrainian language</Radio>
+                    <Radio value="en">English-language: the most voted stations in English</Radio>
+                  </Space>
+                </Radio.Group>
+              </Form.Item>
+              <Space wrap align="start" size={16}>
+                <Form.Item label="At most" style={{ marginBottom: 12 }}>
+                  <InputNumber min={1} max={1000} value={rb.limit} onChange={(v) => setRb({ ...rb, limit: v ?? RB_DEFAULTS[rb.preset].limit })} addonAfter="stations" style={{ width: 170 }} />
+                </Form.Item>
+                {rb.preset === 'en' && (
+                  <Form.Item label="Countries" help="Empty = any country" style={{ marginBottom: 12, minWidth: 360 }}>
+                    <Select
+                      mode="tags"
+                      value={rb.countries}
+                      onChange={(v: string[]) => setRb({ ...rb, countries: [...new Set(v.map((c) => c.trim().toUpperCase()).filter((c) => /^[A-Z]{2}$/.test(c)))] })}
+                      options={EN_COUNTRIES.map((c) => ({ value: c, label: c }))}
+                      placeholder="Any country"
+                    />
+                  </Form.Item>
+                )}
+              </Space>
+              {rbLoaded && file?.stations !== undefined && <div className="muted small" style={{ marginBottom: 12 }}>Loaded {file.stations} stations</div>}
+            </>
+          ) : source === 'url' ? (
             <Form.Item
               label="Playlist link"
               required
@@ -264,8 +369,13 @@ export function ImportWizard({ open, playlistId: initialPlaylist, url: initialUr
           {parseError && <Alert type="error" showIcon message={parseError} style={{ marginBottom: 12 }} />}
           <Space style={{ justifyContent: 'flex-end', width: '100%' }}>
             <Button onClick={close}>Cancel</Button>
-            <Button type="primary" disabled={!playlistId || (source === 'url' ? !urlValid : !file)} loading={loading || fetching} onClick={() => void analyse()}>
-              {source === 'url' ? (fetching ? 'Downloading…' : 'Download & parse') : 'Parse file'}
+            <Button
+              type="primary"
+              disabled={!playlistId || (source === 'url' ? !urlValid : source === 'radio-browser' ? !canRadio : !file)}
+              loading={loading || fetching}
+              onClick={() => void analyse()}
+            >
+              {source === 'url' ? (fetching ? 'Downloading…' : 'Download & parse') : source === 'radio-browser' ? (fetching ? 'Loading stations…' : 'Load stations') : 'Parse file'}
             </Button>
           </Space>
         </Form>

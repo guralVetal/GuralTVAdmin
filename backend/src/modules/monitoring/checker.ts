@@ -180,12 +180,12 @@ export class FetchError extends Error {}
  * Downloads a text document (an M3U playlist) with the same SSRF protection as stream checks:
  * validated + IP-pinned connections, re-validated redirects, a size cap and an overall timeout.
  */
-export async function fetchText(url: string, o: { timeoutMs: number; maxBytes: number; allowPrivate?: boolean }) {
+export async function fetchText(url: string, o: { timeoutMs: number; maxBytes: number; allowPrivate?: boolean; userAgent?: string; accept?: string }) {
   const scheme = urlScheme(url);
   if (scheme !== 'http' && scheme !== 'https') throw new FetchError('Only http:// and https:// links can be imported');
   let res: RawResponse;
   try {
-    res = await request(url, 'GET', { ...o, range: false, accept: 'audio/x-mpegurl, application/vnd.apple.mpegurl, text/plain, */*' }, Date.now() + o.timeoutMs);
+    res = await request(url, 'GET', { ...o, range: false, accept: o.accept ?? 'audio/x-mpegurl, application/vnd.apple.mpegurl, text/plain, */*' }, Date.now() + o.timeoutMs);
   } catch (e) {
     throw new FetchError(classifyError(e).error);
   }

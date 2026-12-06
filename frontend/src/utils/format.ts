@@ -4,6 +4,14 @@ import relativeTime from 'dayjs/plugin/relativeTime';
 dayjs.extend(relativeTime);
 
 export const fmtDate = (v?: string | null) => (v ? dayjs(v).format('YYYY-MM-DD HH:mm') : '—');
+/** Human description of where a playlist was last imported from. */
+export function fmtSource(s: { kind?: string; url: string; radioBrowser?: { preset: string; limit: number; countries?: string[] } }): string {
+  if (s.kind !== 'radio-browser' || !s.radioBrowser) return s.url;
+  const r = s.radioBrowser;
+  if (r.preset === 'ua') return `Radio Browser · Ukrainian stations (up to ${r.limit})`;
+  return `Radio Browser · top ${r.limit} English-language${r.countries?.length ? ` (${r.countries.join(', ')})` : ''}`;
+}
+
 export const fmtAgo = (v?: string | null) => (v ? dayjs(v).fromNow() : 'never');
 export const shortSha = (v?: string | null) => (v ? v.slice(0, 7) : '—');
 export const truncate = (v: string, n = 48) => (v.length > n ? v.slice(0, n - 1) + '…' : v);

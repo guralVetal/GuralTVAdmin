@@ -1,5 +1,5 @@
 import { Alert, App, Badge, Button, Card, Dropdown, Form, Input, Modal, Select, Space, Switch, Table, Tag, Tooltip, Typography } from 'antd';
-import { CheckCircle2, Download, ExternalLink, Link2, ListMusic, MoreHorizontal, Pencil, Plus, RefreshCw, Upload } from 'lucide-react';
+import { CheckCircle2, Download, ExternalLink, Link2, ListMusic, MoreHorizontal, Pencil, Plus, Radio as RadioIcon, RefreshCw, Upload } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { PageHeader } from '../../components/PageHeader';
@@ -7,7 +7,7 @@ import { PendingBanner } from '../../components/PendingBanner';
 import { useAction, usePlaylists } from '../../hooks/queries';
 import { api } from '../../services/api';
 import type { PlaylistOverview, ValidationResult } from '../../types';
-import { fmtAgo, shortSha } from '../../utils/format';
+import { fmtAgo, fmtSource, shortSha } from '../../utils/format';
 import { ImportWizard } from './ImportWizard';
 
 const EMPTY = { id: '', name: '', description: '', type: 'TV', epgUrl: '', sourceUrl: '' };
@@ -107,7 +107,7 @@ export function PlaylistsPage() {
   const { data, isLoading } = usePlaylists();
   const [editing, setEditing] = useState<PlaylistOverview | null>(null);
   const [creating, setCreating] = useState(false);
-  const [importing, setImporting] = useState<{ id?: string; url?: string } | null>(sp.get('import') ? {} : null);
+  const [importing, setImporting] = useState<{ id?: string; url?: string; rb?: boolean } | null>(sp.get('import') ? {} : null);
   const toggle = useAction(({ id, enabled }: { id: string; enabled: boolean }) => api.put(`/playlists/${id}`, { enabled }), 'Playlist state updated');
 
   const confirmToggle = (p: PlaylistOverview) =>
@@ -150,8 +150,8 @@ export function PlaylistsPage() {
                     <span className="mono muted">{p.id}</span>
                     {p.pending && <Badge status="processing" text={p.isNew ? 'new' : 'unpublished changes'} />}
                     {p.source && (
-                      <Tooltip title={`Imported from ${p.source.url} · ${fmtAgo(p.source.lastImportAt)}`}>
-                        <Link2 size={12} className="muted" />
+                      <Tooltip title={`Imported from ${fmtSource(p.source)} · ${fmtAgo(p.source.lastImportAt)}`}>
+                        {p.source.kind === 'radio-browser' ? <RadioIcon size={12} className="muted" /> : <Link2 size={12} className="muted" />}
                       </Tooltip>
                     )}
                   </div>
@@ -179,9 +179,12 @@ export function PlaylistsPage() {
                       { key: 'open', icon: <ListMusic size={14} />, label: 'Open / edit contents', onClick: () => nav(`/playlists/${p.id}`) },
                       { key: 'meta', icon: <Pencil size={14} />, label: 'Edit details', onClick: () => setEditing(p) },
                       { key: 'import', icon: <Upload size={14} />, label: 'Import M3U', onClick: () => setImporting({ id: p.id }) },
-                      ...(p.source
+                      ...(p.source && p.source.kind !== 'radio-browser'
                         ? [{ key: 'refresh-src', icon: <RefreshCw size={14} />, label: 'Update from link', onClick: () => setImporting({ id: p.id, url: p.source!.url }) }]
                         : [{ key: 'import-url', icon: <Link2 size={14} />, label: 'Import from link', onClick: () => setImporting({ id: p.id, url: '' }) }]),
+                      ...(p.type === 'TV'
+                        ? []
+                        : [{ key: 'radio-browser', icon: p.source?.kind === 'radio-browser' ? <RefreshCw size={14} /> : <RadioIcon size={14} />, label: p.source?.kind === 'radio-browser' ? 'Update from Radio Browser' : 'Add from Radio Browser', onClick: () => setImporting({ id: p.id, rb: true }) }]),
                       { key: 'export', icon: <Download size={14} />, label: <a href={`/api/playlists/${p.id}/export`}>Export working copy</a> },
                       ...(p.isNew ? [] : [{ key: 'export-pub', icon: <Download size={14} />, label: <a href={`/api/playlists/${p.id}/export?source=published`}>Export published</a> }]),
                       { key: 'raw', icon: <ExternalLink size={14} />, label: <a href={p.url} target="_blank" rel="noreferrer noopener">Open public URL</a> },
@@ -202,7 +205,7 @@ export function PlaylistsPage() {
         </Typography.Paragraph>
       </Card>
       <PlaylistMetaModal playlist={editing} creating={creating} onClose={() => { setEditing(null); setCreating(false); }} onCreated={(id, url) => setImporting({ id, url })} />
-      <ImportWizard open={!!importing} playlistId={importing?.id} url={importing?.url} onClose={() => { setImporting(null); if (sp.get('import')) setSp({}, { replace: true }); }} />
+      <ImportWizard open={!!importing} playlistId={importing?.id} url={importing?.url} radioBrowser={importing?.rb} onClose={() => { setImporting(null); if (sp.get('import')) setSp({}, { replace: true }); }} />
     </>
   );
 }

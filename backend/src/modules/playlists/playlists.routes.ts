@@ -9,13 +9,17 @@ import { JsonStore } from '../../lib/store.js';
 import { applyFields, playlistType, type CatalogEntry } from '../catalog/model.js';
 import { withMonitoring } from '../channels/channels.routes.js';
 import { FetchError, fetchText } from '../monitoring/checker.js';
+import { fetchStations, normaliseRbOptions, RadioBrowserError, radioBrowserOptions, stationsToM3u, type RadioBrowserOptions } from '../../lib/radioBrowser.js';
 
 const MAX_IMPORT_BYTES = 20 * 1024 * 1024;
 const httpUrl = z.string().trim().max(2000).url().refine((u) => /^https?:\/\//i.test(u), 'Use an http:// or https:// link');
 
 /** Admin-only memory of where a playlist was imported from (not part of the catalog). */
 interface PlaylistSource {
+  /** 'url' (default): an M3U link. 'radio-browser': the Radio Browser directory with `radioBrowser` options. */
+  kind?: 'url' | 'radio-browser';
   url: string;
+  radioBrowser?: Required<RadioBrowserOptions>;
   lastImportAt: string;
   user: string;
   /** Source categories chosen at the last import ('' = entries without a category); absent = all. */
@@ -29,6 +33,8 @@ const importBase = z.object({
   content: z.string().min(1).max(20 * 1024 * 1024),
   filename: z.string().max(300).optional(),
   sourceUrl: httpUrl.optional(),
+  /** Set when the content came from Radio Browser; remembered instead of a link. */
+  radioBrowser: radioBrowserOptions.optional(),
 });
 
 const importApply = importBase.extend({
@@ -235,6 +241,24 @@ export function playlistRoutes(ctx: Ctx, fetcher: typeof fetchText = fetchText) 
     res.json({ content: got.text, filename: name.slice(0, 300), finalUrl: got.finalUrl, size: got.size, contentType: got.contentType });
   }));
 
+  // Builds an M3U from the Radio Browser directory; the result goes through the same preview/apply steps.
+  r.post('/import/radio-browser', h(async (req, res) => {
+    const opts = parse(radioBrowserOptions, req.body);
+    let got: Awaited<ReturnType<typeof fetchStations>>;
+    try {
+      got = await fetchStations(
+        { fetcher, allowPrivate: ctx.config.monitor.allowPrivateNetworks, servers: ctx.config.radioBrowser.servers.length ? async () => ctx.config.radioBrowser.servers : undefined },
+        opts,
+      );
+    } catch (e) {
+      if (e instanceof RadioBrowserError) throw badRequest(e.message);
+      throw e;
+    }
+    if (!got.stations.length) throw badRequest('Radio Browser returned no stations for these settings');
+    const content = stationsToM3u(got.stations, got.options.preset);
+    res.json({ content, filename: `radio-browser-${got.options.preset}.m3u`, size: Buffer.byteLength(content), stations: got.stations.length, server: got.server, options: got.options });
+  }));
+
   r.post('/import', big, (req, res) => {
     const b = parse(importApply, req.body);
     if ((b.mode === 'replace' || b.mode === 'replace-groups') && !b.confirmReplace) {
@@ -250,12 +274,15 @@ export function playlistRoutes(ctx: Ctx, fetcher: typeof fetchText = fetchText) 
     // With an assigned category the imported entries land in it, so that is the category to replace.
     const scope = b.group ? [b.group] : (b.groups ?? []);
     const result = ctx.catalog.importEntries(user(req), b.playlistId, picked, b.mode, scope);
-    if (b.sourceUrl) {
+    if (b.sourceUrl || b.radioBrowser) {
       const knownGroups = [...new Set(entries.map((e) => e.group ?? ''))];
+      const origin: Pick<PlaylistSource, 'kind' | 'url' | 'radioBrowser'> = b.radioBrowser
+        ? { kind: 'radio-browser', url: 'https://www.radio-browser.info', radioBrowser: normaliseRbOptions(b.radioBrowser) }
+        : { kind: 'url', url: b.sourceUrl! };
       sources.update((all) => ({
         ...all,
         [b.playlistId]: {
-          url: b.sourceUrl!,
+          ...origin,
           lastImportAt: new Date().toISOString(),
           user: user(req),
           // Picking every category is remembered as "all", so categories added to the source later are included too.

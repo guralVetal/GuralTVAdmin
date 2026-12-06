@@ -18,7 +18,7 @@ Repository analysis and design decisions: [`docs/IMPLEMENTATION_PLAN.md`](docs/I
 | Dashboard | Counts from the real catalog, stream health, sync state, recent changes, quick actions |
 | TV channels / Radio stations | CRUD, details, test stream, duplicate, enable/disable, copy to another playlist, reorder, bulk actions. Entries go on the TV or radio page using a port of the app's `ContentClassifier` |
 | Categories | `group-title` values: create, rename (rewrites every entry), change type (empty only), reorder, assign/move channels, delete with reassignment |
-| Playlists | Read from `manifest.json`: overview, enable/disable, create, edit metadata, import M3U from a file or a link (download → pick categories → review → merge, replace selected categories or replace everything; the link and chosen categories are remembered for one-click *Update from link*), export, validate |
+| Playlists | Read from `manifest.json`: overview, enable/disable, create, edit metadata, import M3U from a file, a link or the Radio Browser directory (download → pick categories → review → merge, replace selected categories or replace everything; the link and chosen categories are remembered for one-click *Update from link*), export, validate |
 | Watch / listen | Play TV channels (with sound) and radio stations in the browser: directly, or through the server when direct playback is impossible |
 | Stream monitoring | Background checks with a worker pool, per-host spacing, retries, timeouts, a schedule, SSRF protection |
 | Publishing & versions | Validate, preview (entry diff + file diff), publish as one Git commit, conflict detection and reconciliation, discard |
@@ -233,6 +233,20 @@ Three import modes:
 - **Replace everything** removes every current entry. Requires ticking the confirmation.
 
 For a link, the chosen categories are remembered with it, so *Update from link* pre-selects them. Ticking every category is remembered as "all", so categories that appear in the source later are included too. Categories new since the last import are marked *new*, and remembered ones that vanished from the source are listed in a warning.
+
+### Radio Browser
+
+Radio and mixed playlists have a **Radio Browser** button (and *Add from Radio Browser* in the playlist menu). It opens the import wizard with the [Radio Browser](https://www.radio-browser.info) directory as the source:
+- **Ukrainian**: stations from Ukraine plus stations in Ukrainian (also the common misspelling "ukranian"), up to 1000.
+- **English-language**: the 200 most voted English-language stations, by default from US, GB, CA, AU and IE. The number and countries can be changed.
+
+The admin server queries the directory, not the browser. It takes only stations that passed Radio Browser's last check, removes repeats (same station id or stream URL) and turns them into M3U with `radio="true"`, `tvg-logo`, `tvg-language`, `tvg-country` and `rb-uuid` (the station's id in the directory). http streams are kept.
+
+Radio Browser has free-form tags, not categories. Its tags (and, when they say nothing, the station name) are mapped to the radio categories: Новини, Релігійні, Ретро, Рок, Електронна, Релакс і джаз, Поп і танцювальна, Українська, Регіональні. Everything else goes to *Інше*, about a third of the Ukrainian stations, because many have no tags. Then come the usual steps: categories, review (play a station with ▶ before adding it), merge or replace.
+
+The settings are remembered for the playlist, so the button becomes *Update from Radio Browser*. Keep Ukrainian and English-language stations in separate radio playlists: each remembers its own preset.
+
+API etiquette: requests carry a `GuralTVAdmin/…` User-Agent, and servers are found via DNS (`_api._tcp.radio-browser.info`) and tried in random order. Set `RADIO_BROWSER_SERVERS` only to override them. Radio Browser states no license for the station data. Check with its maintainer before commercial use.
 
 ## In-browser player
 
