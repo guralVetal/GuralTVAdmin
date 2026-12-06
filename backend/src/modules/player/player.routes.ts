@@ -1,0 +1,245 @@
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import type { IncomingMessage } from 'node:http';
+import { Router, type Request, type Response } from 'express';
+import { AppError, notFound } from '../../lib/errors.js';
+import { logger } from '../../lib/logger.js';
+import { openSafe, readLimited, UpstreamTimeoutError } from '../../lib/safeHttp.js';
+import { BlockedUrlError } from '../../lib/ssrf.js';
+import { urlScheme } from '../../lib/m3u.js';
+import type { Ctx } from '../../context.js';
+import { h } from '../../middleware/http.js';
+import { detectKind, looksLikeM3u, rewriteHls, safeContentType, upstreamHeaders, type MediaKind } from './media.js';
+
+const UA = 'Mozilla/5.0 (Linux; Android 14) GuralTV-Admin-Player/1.0';
+const CONNECT_TIMEOUT_MS = 15_000;
+const IDLE_TIMEOUT_MS = 30_000;
+/** A continuous (radio / raw TS) stream is cut after this long; the browser can reconnect. */
+const MAX_STREAM_MS = 60 * 60_000;
+const MAX_PLAYLIST_BYTES = 4 * 1024 * 1024;
+const PROBE_BYTES = 16 * 1024;
+
+const upstreamError = (message: string, status = 502) => new AppError(status, 'UPSTREAM_ERROR', message);
+
+function describe(e: unknown): string {
+  if (e instanceof UpstreamTimeoutError) return 'The stream server did not answer in time';
+  if (e instanceof BlockedUrlError) return e.message;
+  const code = (e as NodeJS.ErrnoException).code;
+  if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') return 'Stream host not found';
+  if (code === 'ECONNREFUSED') return 'Connection refused by the stream server';
+  if (code === 'ECONNRESET') return 'Connection reset by the stream server';
+  if (code?.startsWith('ERR_TLS') || code?.includes('CERT')) return `TLS error (${code})`;
+  return (e as Error).message || 'Stream request failed';
+}
+
+/** Waits for the first chunk of a response (null when the body is empty). */
+function firstChunk(res: IncomingMessage, idleMs: number): Promise<Buffer | null> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => res.destroy(new UpstreamTimeoutError('Timed out')), idleMs);
+    const done = (v: Buffer | null) => {
+      clearTimeout(timer);
+      res.off('data', onData);
+      res.off('end', onEnd);
+      res.off('error', onError);
+      res.pause();
+      resolve(v);
+    };
+    const onData = (c: Buffer) => done(c);
+    const onEnd = () => done(null);
+    const onError = (e: Error) => {
+      clearTimeout(timer);
+      reject(e);
+    };
+    res.on('data', onData);
+    res.once('end', onEnd);
+    res.once('error', onError);
+  });
+}
+
+/**
+ * In-browser playback support.
+ *
+ *  GET /api/play/:uid/info    probes the stream from the server (format, reachability)
+ *  GET /api/play/:uid/stream  proxies the entry's stream (fallback when direct playback fails)
+ *  GET /api/play/:uid/r       proxies a URL referenced by a proxied HLS playlist
+ *
+ * Only URLs of catalog entries, or URLs signed by this server while rewriting a playlist of that
+ * entry, are fetched: the proxy cannot be used to reach arbitrary addresses. Upstream requests
+ * follow the SSRF rules of the stream checker and carry the entry's User-Agent / Referer.
+ */
+export function playerRoutes(ctx: Ctx) {
+  const r = Router();
+  const key = randomBytes(32);
+  let active = 0;
+
+  const sign = (uid: string, url: string) => createHmac('sha256', key).update(`${uid}\n${url}`).digest('base64url').slice(0, 32);
+  const proxied = (uid: string, url: string) => `/api/play/${encodeURIComponent(uid)}/r?u=${Buffer.from(url).toString('base64url')}&s=${sign(uid, url)}`;
+
+  function entryFor(uid: string) {
+    const e = ctx.catalog.getEntry(uid);
+    return { entry: e, headers: { 'User-Agent': UA, ...upstreamHeaders(e) } };
+  }
+
+  r.use(h(async (_req, _res, next) => {
+    await ctx.catalog.ensureLoaded();
+    next();
+  }));
+
+  r.get('/:uid/info', h(async (req, res) => {
+    const { entry, headers } = entryFor(String(req.params.uid));
+    const scheme = urlScheme(entry.url);
+    const customHeaders = Object.keys(headers).some((k) => k !== 'User-Agent') || headers['User-Agent'] !== UA;
+    const base = { uid: entry.uid, name: entry.name, type: entry.type, url: entry.url, scheme, customHeaders, proxyEnabled: ctx.config.player.proxy };
+    if (scheme !== 'http' && scheme !== 'https') {
+      res.json({ ...base, playable: false, kind: 'unknown' as MediaKind, contentType: null, error: `${scheme ?? 'This'} streams cannot be played in a browser` });
+      return;
+    }
+    try {
+      const { res: up, finalUrl } = await openSafe(entry.url, { headers: { ...headers, Range: `bytes=0-${PROBE_BYTES - 1}` }, allowPrivate: ctx.config.monitor.allowPrivateNetworks, timeoutMs: 10_000 });
+      const code = up.statusCode ?? 0;
+      const contentType = String(up.headers['content-type'] ?? '') || null;
+      const { body } = await readLimited(up, PROBE_BYTES, 10_000).finally(() => up.destroy());
+      const kind = detectKind(contentType, body, finalUrl);
+      const ok = code >= 200 && code < 300;
+      const html = /text\/html/i.test(contentType ?? '') && kind === 'unknown';
+      res.json({
+        ...base,
+        playable: ok && !html && kind !== 'dash',
+        kind,
+        contentType,
+        httpCode: code,
+        finalUrl,
+        error: !ok ? `The stream server answered HTTP ${code}` : html ? 'The link returns a web page, not a stream' : kind === 'dash' ? 'MPEG-DASH streams are not supported by the browser player' : null,
+      });
+    } catch (e) {
+      res.json({ ...base, playable: false, kind: detectKind(null, Buffer.alloc(0), entry.url), contentType: null, error: describe(e) });
+    }
+  }));
+
+  async function proxy(req: Request, res: Response, uid: string, url: string, headers: Record<string, string>) {
+    if (!ctx.config.player.proxy) throw new AppError(403, 'PLAYER_PROXY_DISABLED', 'Playback through the server is disabled (PLAYER_PROXY=false)');
+    if (active >= ctx.config.player.maxStreams) throw new AppError(429, 'TOO_MANY_STREAMS', 'Too many streams are being played through the server');
+    active++;
+    const ac = new AbortController();
+    const release = (() => {
+      let done = false;
+      return () => {
+        if (!done) {
+          done = true;
+          active--;
+        }
+      };
+    })();
+    res.on('close', () => {
+      ac.abort();
+      release();
+    });
+    try {
+      const range: Record<string, string> = typeof req.headers.range === 'string' && /^bytes=\d*-\d*$/.test(req.headers.range) ? { Range: req.headers.range } : {};
+      let up: IncomingMessage;
+      let finalUrl: string;
+      try {
+        ({ res: up, finalUrl } = await openSafe(url, { headers: { Accept: '*/*', 'Icy-MetaData': '0', ...headers, ...range }, allowPrivate: ctx.config.monitor.allowPrivateNetworks, timeoutMs: CONNECT_TIMEOUT_MS, signal: ac.signal }));
+      } catch (e) {
+        throw upstreamError(describe(e), e instanceof BlockedUrlError ? 403 : 502);
+      }
+      const code = up.statusCode ?? 0;
+      const contentType = String(up.headers['content-type'] ?? '') || null;
+      if (code < 200 || code >= 300) {
+        up.destroy();
+        throw upstreamError(`The stream server answered HTTP ${code}`);
+      }
+      const first = await firstChunk(up, IDLE_TIMEOUT_MS).catch((e) => {
+        throw upstreamError(describe(e));
+      });
+
+      // HLS playlist: rewrite its URIs so segments and variants also go through this proxy.
+      if (first && looksLikeM3u(first)) {
+        const reading = readLimited(up, MAX_PLAYLIST_BYTES, IDLE_TIMEOUT_MS); // attach before resuming
+        up.resume();
+        const rest = await reading;
+        if (rest.truncated) throw upstreamError('The playlist is too large');
+        const text = Buffer.concat([first, rest.body]).toString('utf8');
+        res.status(200);
+        res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
+        res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+        res.send(rewriteHls(text, finalUrl, (u) => proxied(uid, u)));
+        return;
+      }
+      if (/text\/html/i.test(contentType ?? '')) {
+        up.destroy();
+        throw upstreamError('The stream server returned a web page instead of a stream');
+      }
+
+      // Media bytes: stream them through, never buffering the whole response.
+      res.status(code === 206 ? 206 : 200);
+      res.setHeader('Content-Type', safeContentType(contentType));
+      res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+      for (const hname of ['content-length', 'content-range', 'accept-ranges'] as const) {
+        const v = up.headers[hname];
+        if (typeof v === 'string') res.setHeader(hname, v);
+      }
+      if (up.readableEnded) {
+        // The whole body arrived in the first chunk (short segments, keys).
+        release();
+        res.end(first ?? undefined);
+        return;
+      }
+      const cap = setTimeout(() => up.destroy(), MAX_STREAM_MS);
+      let idle = setTimeout(() => up.destroy(), IDLE_TIMEOUT_MS);
+      up.on('data', () => {
+        clearTimeout(idle);
+        idle = setTimeout(() => up.destroy(), IDLE_TIMEOUT_MS);
+      });
+      const end = () => {
+        clearTimeout(cap);
+        clearTimeout(idle);
+        release();
+      };
+      up.on('close', () => {
+        end();
+        if (!res.writableEnded) res.destroy();
+      });
+      up.on('error', () => res.destroy());
+      if (first) res.write(first);
+      up.pipe(res);
+    } catch (e) {
+      release();
+      throw e;
+    }
+  }
+
+  r.get('/:uid/stream', h(async (req, res) => {
+    const uid = String(req.params.uid);
+    const { entry, headers } = entryFor(uid);
+    const scheme = urlScheme(entry.url);
+    if (scheme !== 'http' && scheme !== 'https') throw upstreamError(`${scheme ?? 'This'} streams cannot be played in a browser`, 415);
+    logger.debug('player proxy', { uid, url: entry.url });
+    await proxy(req, res, uid, entry.url, headers);
+  }));
+
+  r.get('/:uid/r', h(async (req, res) => {
+    const uid = String(req.params.uid);
+    const u = typeof req.query.u === 'string' ? req.query.u : '';
+    const s = typeof req.query.s === 'string' ? req.query.s : '';
+    let url = '';
+    try {
+      url = Buffer.from(u, 'base64url').toString('utf8');
+    } catch {
+      /* invalid */
+    }
+    const expected = Buffer.from(sign(uid, url));
+    const given = Buffer.from(s);
+    if (!url || given.length !== expected.length || !timingSafeEqual(given, expected)) {
+      throw new AppError(403, 'INVALID_SIGNATURE', 'This stream link is not valid (it may have expired after a server restart)');
+    }
+    let headers: Record<string, string>;
+    try {
+      headers = entryFor(uid).headers;
+    } catch {
+      throw notFound('Channel not found');
+    }
+    await proxy(req, res, uid, url, headers);
+  }));
+
+  return r;
+}

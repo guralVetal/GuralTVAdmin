@@ -20,6 +20,7 @@ import { notificationRoutes } from './modules/notifications/notifications.routes
 import { Notifications } from './modules/notifications/notifications.js';
 import { playlistRoutes } from './modules/playlists/playlists.routes.js';
 import { PublishingService } from './modules/publishing/publishing.service.js';
+import { playerRoutes } from './modules/player/player.routes.js';
 import { searchRoutes } from './modules/search.routes.js';
 import { settingsRoutes } from './modules/settings/settings.routes.js';
 import { SettingsService } from './modules/settings/settings.service.js';
@@ -83,6 +84,7 @@ export function createApp(ctx: Ctx) {
   app.use('/api/notifications', auth, notificationRoutes(ctx));
   app.use('/api/settings', auth, settingsRoutes(ctx));
   app.use('/api/search', auth, searchRoutes(ctx));
+  app.use('/api/play', auth, playerRoutes(ctx));
 
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Unknown API endpoint' } });

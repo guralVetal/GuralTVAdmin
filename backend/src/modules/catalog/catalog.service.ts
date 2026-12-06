@@ -400,10 +400,10 @@ export class CatalogService {
     throw notFound('Channel not found');
   }
 
-  getEntry(uid: string): EntryView & { attributes: Record<string, string>; directives: string[] } {
+  getEntry(uid: string): EntryView & { attributes: Record<string, string>; directives: string[]; urlSuffix: string | null } {
     const { s, p, index, entry } = this.locate(uid);
     const baseBy = new Map((s.baseDocs[p.id]?.entries ?? []).map((e) => [e.uid, e]));
-    return { ...toView(entry, index, p, baseBy), attributes: entry.attributes, directives: entry.directives };
+    return { ...toView(entry, index, p, baseBy), attributes: entry.attributes, directives: entry.directives, urlSuffix: entry.urlSuffix ?? null };
   }
 
   // ---------------------------------------------------------------- entry mutations

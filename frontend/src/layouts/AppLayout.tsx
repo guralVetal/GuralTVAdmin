@@ -1,3 +1,4 @@
+import { PlayerProvider } from '../player/PlayerProvider';
 import { AutoComplete, Avatar, Badge, Button, Drawer, Dropdown, Empty, Grid, Input, Layout, List, Menu, Popover, Space, Tag, Tooltip, Typography } from 'antd';
 import {
   Activity,
@@ -218,7 +219,9 @@ export function AppLayout() {
           </div>
         </Header>
         <Content className="app-content">
-          <Outlet />
+          <PlayerProvider sidebarWidth={mobile ? 0 : 248}>
+            <Outlet />
+          </PlayerProvider>
         </Content>
       </Layout>
     </Layout>

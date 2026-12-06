@@ -8,6 +8,7 @@ import { StatCard } from '../../components/StatCard';
 import { STATUS_OPTIONS, StatusTag } from '../../components/StatusTag';
 import { useAction, useCategories, useMonitoringJob, useMonitoringResults, usePlaylists } from '../../hooks/queries';
 import { api } from '../../services/api';
+import { PlayButton } from '../../player/PlayButton';
 import type { Entry } from '../../types';
 import { fmtAgo, fmtDate, truncate } from '../../utils/format';
 
@@ -138,11 +139,14 @@ export function MonitoringPage() {
             { title: 'Last success', width: 140, render: (_, e) => <Tooltip title={fmtDate(e.monitoring.lastOnlineAt)}><span className="small">{fmtAgo(e.monitoring.lastOnlineAt)}</span></Tooltip> },
             {
               title: '',
-              width: 60,
+              width: 84,
               render: (_, e) => (
-                <Tooltip title="Check now">
-                  <Button type="text" size="small" icon={<Activity size={14} />} loading={checkOne.isPending && checkOne.variables === e.uid} onClick={() => checkOne.mutate(e.uid)} />
-                </Tooltip>
+                <Space size={0}>
+                  <PlayButton entry={e} size="small" />
+                  <Tooltip title="Check now">
+                    <Button type="text" size="small" icon={<Activity size={14} />} loading={checkOne.isPending && checkOne.variables === e.uid} onClick={() => checkOne.mutate(e.uid)} />
+                  </Tooltip>
+                </Space>
               ),
             },
           ]}

@@ -20,6 +20,8 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
+import { PlayButton, PlayIcon, playLabel } from '../../player/PlayButton';
+import { canPlayInBrowser, usePlayer } from '../../player/PlayerProvider';
 import { ChannelLogo } from '../../components/ChannelLogo';
 import { EntryDetailsDrawer } from '../../components/EntryDetailsDrawer';
 import { EntryFormModal } from '../../components/EntryFormModal';
@@ -66,6 +68,7 @@ export function EntriesPage({ kind }: { kind: ContentType }) {
   const { data: playlists } = usePlaylists();
   const { data: cats } = useCategories(kind);
   const actions = useEntryActions(kind);
+  const player = usePlayer();
   const invalidate = useInvalidateCatalog();
   const label = kind === 'RADIO' ? 'station' : 'channel';
   const labels = kind === 'RADIO' ? 'stations' : 'channels';
@@ -122,6 +125,7 @@ export function EntriesPage({ kind }: { kind: ContentType }) {
   const menu = (e: Entry) => ({
     items: [
       { key: 'view', icon: <Eye size={14} />, label: 'View details', onClick: () => setDetails(e.uid) },
+      { key: 'play', icon: <PlayIcon e={e} />, label: playLabel(e), disabled: !canPlayInBrowser(e.url), onClick: () => player.play(e) },
       { key: 'edit', icon: <Pencil size={14} />, label: 'Edit', onClick: () => setEditing(e) },
       { key: 'test', icon: <Activity size={14} />, label: 'Test stream', onClick: () => actions.check.mutate(e.uid) },
       { key: 'open', icon: <ExternalLink size={14} />, label: <a href={e.url} target="_blank" rel="noreferrer noopener">Open stream URL</a> },
@@ -184,10 +188,11 @@ export function EntriesPage({ kind }: { kind: ContentType }) {
       { title: 'Last checked', width: 120, responsive: ['xl'], render: (_, e) => <span className="muted small">{fmtAgo(e.monitoring.checkedAt)}</span> },
       {
         title: '',
-        width: 116,
+        width: 144,
         fixed: 'right',
         render: (_, e) => (
           <Space size={0}>
+            <PlayButton entry={e} size="small" />
             <Tooltip title="Edit"><Button type="text" size="small" icon={<Pencil size={14} />} onClick={() => setEditing(e)} /></Tooltip>
             <Tooltip title="Test stream"><Button type="text" size="small" icon={<Activity size={14} />} onClick={() => actions.check.mutate(e.uid)} loading={actions.check.isPending && actions.check.variables === e.uid} /></Tooltip>
             <Dropdown menu={menu(e)} trigger={['click']}>

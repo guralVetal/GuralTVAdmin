@@ -1,5 +1,6 @@
 import { Button, Descriptions, Drawer, Space, Spin, Tag, Typography } from 'antd';
 import { ExternalLink, Pencil, Activity } from 'lucide-react';
+import { PlayButton } from '../player/PlayButton';
 import { useEntry, useEntryActions } from '../hooks/queries';
 import type { ContentType, Entry } from '../types';
 import { fmtAgo, fmtDate } from '../utils/format';
@@ -14,6 +15,7 @@ export function EntryDetailsDrawer({ kind, uid, onClose, onEdit }: { kind: Conte
     <Drawer open={!!uid} onClose={onClose} width={620} title={data ? <Space><ChannelLogo src={data.logo} type={kind} size={28} />{data.name}</Space> : 'Details'}
       extra={data && (
         <Space>
+          <PlayButton entry={data} text type="default" />
           <Button icon={<Activity size={14} />} loading={actions.check.isPending} onClick={() => actions.check.mutate(data.uid)}>Test</Button>
           <Button type="primary" icon={<Pencil size={14} />} onClick={() => onEdit(data)}>Edit</Button>
         </Space>

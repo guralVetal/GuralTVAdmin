@@ -13,6 +13,7 @@ import { api, errorMessage } from '../../services/api';
 import type { ContentType, Entry, PlaylistOverview } from '../../types';
 import { fmtAgo, fmtDate, shortSha } from '../../utils/format';
 import { ImportWizard } from './ImportWizard';
+import { PlayButton } from '../../player/PlayButton';
 import { PlaylistMetaModal, showValidation, validatePlaylist } from './PlaylistsPage';
 
 type Detail = PlaylistOverview & { items: Entry[] };
@@ -155,6 +156,7 @@ export function PlaylistDetailPage() {
               width: 80,
               render: (_, e) => (
                 <Space size={0}>
+                  <PlayButton entry={e} size="small" />
                   <Button type="text" size="small" icon={<Pencil size={14} />} onClick={() => setEditing(e)} />
                   <Button type="text" size="small" danger icon={<Trash2 size={14} />} onClick={() => remove(e)} />
                 </Space>

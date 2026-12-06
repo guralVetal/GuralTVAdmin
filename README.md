@@ -19,6 +19,7 @@ Repository analysis and design decisions: [`docs/IMPLEMENTATION_PLAN.md`](docs/I
 | TV channels / Radio stations | CRUD, details, test stream, duplicate, enable/disable, copy to another playlist, reorder, bulk actions. Entries go on the TV or radio page using a port of the app's `ContentClassifier` |
 | Categories | `group-title` values: create, rename (rewrites every entry), change type (empty only), reorder, assign/move channels, delete with reassignment |
 | Playlists | Read from `manifest.json`: overview, enable/disable, create, edit metadata, import M3U from a file or a link (download → review → merge or confirmed replace; the link is remembered for one-click *Update from link*), export, validate |
+| Watch / listen | Play TV channels (with sound) and radio stations in the browser: directly, or through the server when direct playback is impossible |
 | Stream monitoring | Background checks with a worker pool, per-host spacing, retries, timeouts, a schedule, SSRF protection |
 | Publishing & versions | Validate, preview (entry diff + file diff), publish as one Git commit, conflict detection and reconciliation, discard |
 | Change history | Git commits (with files) and the admin audit log, with filters |
@@ -191,6 +192,8 @@ The working copy and logs are kept in the volume. Back it up with
 | `TRUST_PROXY` | `loopback` | Express trust proxy setting, needed for correct client IPs in rate limiting |
 | `LOG_LEVEL` | `info` | `debug`/`info`/`warn`/`error` |
 | `MONITOR_ALLOW_PRIVATE_NETWORKS` | `false` | Turns off the private-address SSRF block; only for tests |
+| `PLAYER_PROXY` | `true` | Lets the player relay streams through the backend when direct playback fails |
+| `PLAYER_PROXY_MAX_STREAMS` | `24` | Maximum simultaneous upstream connections of the relay (an HLS view uses 1–2) |
 
 You can change the monitoring interval, concurrency, timeout, retries and per-host delay in **Settings**.
 
@@ -220,6 +223,44 @@ A link that returns a web page instead of an M3U is rejected. The downloaded ent
 
 The link is stored only in the admin. It is not added to `manifest.json`, and the Android app does not see it.
 
+## In-browser player
+
+Every TV channel and radio station has a ▶ button. It is in the table row, the row menu, the details panel, the playlist page and the monitoring page.
+- **TV** opens a player window with sound, volume and fullscreen.
+- **Radio** plays in a bar at the bottom of the screen. The bar stays while you move between pages.
+
+How the player chooses where to load the stream from:
+1. The server first checks the stream (`GET /api/play/:uid/info`) to find its format: HLS, Icecast/MP3/AAC, raw MPEG-TS, MP4, or DASH (not supported).
+2. Normally the browser plays the stream **directly** from its server:
+   - HLS uses hls.js, or native HLS in Safari;
+   - raw TS uses mpegts.js;
+   - radio uses the plain `<audio>` element.
+
+   The libraries are loaded only the first time the player is opened.
+3. The player goes **through the server** (`/api/play/:uid/stream`) straight away in two cases:
+   - the stream is `http://` while the admin is served over HTTPS (the browser would block it);
+   - the entry needs its own `User-Agent`/`Referer` (`#EXTVLCOPT` or a Kodi `|` suffix).
+
+   If direct playback fails, for example because the stream server does not allow other websites (CORS), the player switches to the server automatically.
+4. The player shows which path is used ("Direct" or "Via server") and why. You can switch between them by hand.
+
+How the relay is protected:
+- it needs a logged-in admin;
+- it fetches only the entry's own URL, plus URLs from that entry's HLS playlists, signed with an HMAC by the server. It cannot be used to open arbitrary addresses;
+- it follows the same SSRF rules as the stream checker;
+- it never serves HTML from the admin domain;
+- it limits the number of simultaneous connections and cuts a continuous stream after one hour;
+- it closes the connection to the stream server as soon as the viewer leaves.
+
+The relay uses the server's bandwidth while someone watches. Disable it with `PLAYER_PROXY=false`.
+
+What the browser cannot play:
+- `rtsp`/`rtmp` streams;
+- DASH;
+- video codecs that browsers do not decode, such as MPEG-2 in raw TS. In that case only the sound plays, and the player says so.
+
+Like monitoring, a preview shows whether the stream works from your browser or from the server. It does not guarantee playback on every Android device.
+
 ## Manual test checklist
 
 1. Log in and log out, and check the rate limit after 5 failed attempts.
@@ -228,7 +269,7 @@ The link is stored only in the admin. It is not added to `manifest.json`, and th
 4. Add a radio station to *GuralTV Extra*. It gets `radio="true"` and appears on the Radio page.
 5. Import an M3U file, and import a playlist from a link (*Import from link*, then *Update from link*). Review the duplicates and errors, then merge. Replace requires ticking the confirmation.
 6. Change a stream URL and move a channel to another category. Rename a category.
-7. Check one stream, the selected streams and all streams. Then use *Retry failed*.
+7. Watch a TV channel and listen to a radio station: direct playback, server playback, and a channel whose server does not allow other websites (it switches to the server automatically). Check one stream, the selected streams and all streams. Then use *Retry failed*.
 8. Open the preview and check the added, removed and modified entries, the versions, the SHA-256 values and the file diffs.
 9. Publish. Then check the commit on GitHub, check `manifest.json` (playlist and catalog versions and `sha256`), and run `python3 tools/update_manifest.py --check` in the catalog repository.
 10. On a device, tap **Update Playlists** in GuralTV and check that the change appears.

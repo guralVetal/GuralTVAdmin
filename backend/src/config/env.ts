@@ -30,6 +30,8 @@ const schema = z.object({
   CATALOG_RAW_PREFIX: z.string().optional(),
 
   MONITOR_ALLOW_PRIVATE_NETWORKS: bool(false),
+  PLAYER_PROXY: bool(true),
+  PLAYER_PROXY_MAX_STREAMS: z.coerce.number().int().min(1).max(200).default(24),
 });
 
 export type Config = ReturnType<typeof loadConfig>;
@@ -80,6 +82,10 @@ export function loadConfig(rawEnv: NodeJS.ProcessEnv = process.env) {
     },
     monitor: {
       allowPrivateNetworks: e.MONITOR_ALLOW_PRIVATE_NETWORKS,
+    },
+    player: {
+      proxy: e.PLAYER_PROXY,
+      maxStreams: e.PLAYER_PROXY_MAX_STREAMS,
     },
   };
 }
