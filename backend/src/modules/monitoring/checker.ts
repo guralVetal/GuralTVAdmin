@@ -13,6 +13,9 @@ export interface CheckOptions {
   allowPrivate?: boolean;
   userAgent?: string | null;
   referrer?: string | null;
+  /** GET sends `Range: bytes=0-<maxBytes-1>` (default true). */
+  range?: boolean;
+  accept?: string;
 }
 
 export interface CheckResult {
@@ -30,6 +33,8 @@ interface RawResponse {
   headers: http.IncomingHttpHeaders;
   body: Buffer;
   finalUrl: string;
+  /** The body was cut at maxBytes. */
+  truncated: boolean;
 }
 
 class TimeoutError extends Error {}
@@ -47,15 +52,16 @@ async function requestOnce(rawUrl: string, method: 'HEAD' | 'GET', o: Required<P
   const remaining = deadline - Date.now();
   if (remaining <= 0) throw new TimeoutError('Timed out');
   return new Promise<RawResponse>((resolve, reject) => {
-    const headers: Record<string, string> = { 'User-Agent': o.userAgent || DEFAULT_UA, Accept: '*/*', 'Icy-MetaData': '0' };
-    if (method === 'GET') headers.Range = `bytes=0-${o.maxBytes - 1}`;
+    const headers: Record<string, string> = { 'User-Agent': o.userAgent || DEFAULT_UA, Accept: o.accept ?? '*/*', 'Icy-MetaData': '0' };
+    if (method === 'GET' && o.range !== false) headers.Range = `bytes=0-${o.maxBytes - 1}`;
     if (o.referrer) headers.Referer = o.referrer;
     const req = mod.request(target.url, { method, headers, lookup: lookupPinned, agent: false }, (res) => {
       const chunks: Buffer[] = [];
       let size = 0;
+      let truncated = false;
       const done = () => {
         clearTimeout(timer);
-        resolve({ code: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks), finalUrl: target.url.toString() });
+        resolve({ code: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks), finalUrl: target.url.toString(), truncated });
         res.destroy();
       };
       if (method === 'HEAD' || (res.statusCode ?? 0) >= 300) {
@@ -66,7 +72,10 @@ async function requestOnce(rawUrl: string, method: 'HEAD' | 'GET', o: Required<P
       res.on('data', (c: Buffer) => {
         chunks.push(c);
         size += c.length;
-        if (size >= o.maxBytes) done(); // never download whole streams
+        if (size >= o.maxBytes) {
+          truncated = true;
+          done(); // never download whole streams
+        }
       });
       res.on('end', done);
       res.on('error', (e) => {
@@ -163,4 +172,32 @@ export async function checkStream(url: string, opts: CheckOptions): Promise<Chec
   } catch (e) {
     return { ...classifyError(e), httpCode: null, responseTimeMs: elapsed(), method: 'GET', finalUrl: null, contentType: null };
   }
+}
+
+export class FetchError extends Error {}
+
+/**
+ * Downloads a text document (an M3U playlist) with the same SSRF protection as stream checks:
+ * validated + IP-pinned connections, re-validated redirects, a size cap and an overall timeout.
+ */
+export async function fetchText(url: string, o: { timeoutMs: number; maxBytes: number; allowPrivate?: boolean }) {
+  const scheme = urlScheme(url);
+  if (scheme !== 'http' && scheme !== 'https') throw new FetchError('Only http:// and https:// links can be imported');
+  let res: RawResponse;
+  try {
+    res = await request(url, 'GET', { ...o, range: false, accept: 'audio/x-mpegurl, application/vnd.apple.mpegurl, text/plain, */*' }, Date.now() + o.timeoutMs);
+  } catch (e) {
+    throw new FetchError(classifyError(e).error);
+  }
+  if (res.code < 200 || res.code >= 300) throw new FetchError(`The server answered HTTP ${res.code}`);
+  if (res.truncated) throw new FetchError(`The playlist is larger than ${Math.round(o.maxBytes / 1024 / 1024)} MB`);
+  const contentType = String(res.headers['content-type'] ?? '') || null;
+  const charset = /charset=([\w-]+)/i.exec(contentType ?? '')?.[1]?.toLowerCase();
+  let text: string;
+  try {
+    text = new TextDecoder(charset && charset !== 'utf8' ? charset : 'utf-8').decode(res.body);
+  } catch {
+    text = res.body.toString('utf8');
+  }
+  return { text: text.replace(/^\uFEFF/, ''), finalUrl: res.finalUrl, contentType, size: res.body.length };
 }

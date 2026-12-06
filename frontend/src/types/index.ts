@@ -104,6 +104,8 @@ export interface PlaylistOverview {
   disabledEntries: number;
   pending: boolean;
   isNew: boolean;
+  /** Link the playlist was last imported from (admin-only, not published). */
+  source: { url: string; lastImportAt: string; user: string } | null;
   lastModified: CommitInfo | null;
   lastPublication: { at: string; commitSha?: string; commitUrl?: string; user: string } | null;
 }

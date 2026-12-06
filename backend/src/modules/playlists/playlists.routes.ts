@@ -5,13 +5,26 @@ import { badRequest } from '../../lib/errors.js';
 import { CATALOG_STREAM_SCHEMES, entryGroup, entryLogo, parseM3u, urlScheme } from '../../lib/m3u.js';
 import type { Ctx } from '../../context.js';
 import { h, parse, user } from '../../middleware/http.js';
+import { JsonStore } from '../../lib/store.js';
 import { applyFields, playlistType, type CatalogEntry } from '../catalog/model.js';
 import { withMonitoring } from '../channels/channels.routes.js';
+import { FetchError, fetchText } from '../monitoring/checker.js';
+
+const MAX_IMPORT_BYTES = 20 * 1024 * 1024;
+const httpUrl = z.string().trim().max(2000).url().refine((u) => /^https?:\/\//i.test(u), 'Use an http:// or https:// link');
+
+/** Admin-only memory of where a playlist was imported from (not part of the catalog). */
+interface PlaylistSource {
+  url: string;
+  lastImportAt: string;
+  user: string;
+}
 
 const importBase = z.object({
   playlistId: z.string().min(1),
   content: z.string().min(1).max(20 * 1024 * 1024),
   filename: z.string().max(300).optional(),
+  sourceUrl: httpUrl.optional(),
 });
 
 const importApply = importBase.extend({
@@ -21,8 +34,9 @@ const importApply = importBase.extend({
   group: z.string().trim().max(100).refine((v) => !/["\r\n]/.test(v)).optional(),
 });
 
-export function playlistRoutes(ctx: Ctx) {
+export function playlistRoutes(ctx: Ctx, fetcher: typeof fetchText = fetchText) {
   const r = Router();
+  const sources = new JsonStore<Record<string, PlaylistSource>>(ctx.config.dataDir, 'playlist-sources.json', () => ({}));
   r.use(h(async (_req, _res, next) => {
     await ctx.catalog.ensureLoaded();
     next();
@@ -68,6 +82,7 @@ export function playlistRoutes(ctx: Ctx) {
       disabledEntries: entries.filter((e) => e.disabled).length,
       pending: file.changed || JSON.stringify(published ?? null) !== JSON.stringify(p),
       isNew: !published,
+      source: sources.get()[id] ?? null,
       lastModified: published ? await lastCommitFor(file.path) : null,
       lastPublication: lastPub ? { at: lastPub.at, commitSha: lastPub.commitSha, commitUrl: lastPub.commitUrl, user: lastPub.user } : null,
     };
@@ -191,6 +206,27 @@ export function playlistRoutes(ctx: Ctx) {
     });
   });
 
+  // Downloads an M3U playlist from a link; the result goes through the same preview/apply steps.
+  r.post('/import/fetch', h(async (req, res) => {
+    const { url } = parse(z.object({ url: httpUrl }), req.body);
+    let got: Awaited<ReturnType<typeof fetchText>>;
+    try {
+      got = await fetcher(url, { timeoutMs: 30_000, maxBytes: MAX_IMPORT_BYTES, allowPrivate: ctx.config.monitor.allowPrivateNetworks });
+    } catch (e) {
+      if (e instanceof FetchError) throw badRequest(`Could not download the playlist: ${e.message}`);
+      throw e;
+    }
+    if (!/#EXTINF/i.test(got.text) && !/^#EXTM3U/m.test(got.text)) {
+      throw badRequest(
+        /<html|<!doctype/i.test(got.text.slice(0, 1000))
+          ? 'The link returned a web page, not an M3U playlist'
+          : 'The link did not return an M3U playlist (no #EXTM3U / #EXTINF lines)',
+      );
+    }
+    const name = decodeURIComponent(new URL(got.finalUrl).pathname.split('/').pop() || '') || 'playlist.m3u';
+    res.json({ content: got.text, filename: name.slice(0, 300), finalUrl: got.finalUrl, size: got.size, contentType: got.contentType });
+  }));
+
   r.post('/import', big, (req, res) => {
     const b = parse(importApply, req.body);
     if (b.mode === 'replace' && !b.confirmReplace) {
@@ -202,7 +238,11 @@ export function playlistRoutes(ctx: Ctx) {
       .filter((_, i) => wanted.has(i) && entries[i].valid)
       .map((e) => (b.group ? applyFields({ ...e, uid: '' } as CatalogEntry, { group: b.group }) : e));
     if (!picked.length) throw badRequest('No valid entries selected');
-    res.json(ctx.catalog.importEntries(user(req), b.playlistId, picked, b.mode));
+    const result = ctx.catalog.importEntries(user(req), b.playlistId, picked, b.mode);
+    if (b.sourceUrl) {
+      sources.update((all) => ({ ...all, [b.playlistId]: { url: b.sourceUrl!, lastImportAt: new Date().toISOString(), user: user(req) } }));
+    }
+    res.json(result);
   });
 
   return r;

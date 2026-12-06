@@ -18,7 +18,7 @@ Repository analysis and design decisions: [`docs/IMPLEMENTATION_PLAN.md`](docs/I
 | Dashboard | Counts from the real catalog, stream health, sync state, recent changes, quick actions |
 | TV channels / Radio stations | CRUD, details, test stream, duplicate, enable/disable, copy to another playlist, reorder, bulk actions. Entries go on the TV or radio page using a port of the app's `ContentClassifier` |
 | Categories | `group-title` values: create, rename (rewrites every entry), change type (empty only), reorder, assign/move channels, delete with reassignment |
-| Playlists | Read from `manifest.json`: overview, enable/disable, create, edit metadata, import M3U (parse → review → merge or confirmed replace), export, validate |
+| Playlists | Read from `manifest.json`: overview, enable/disable, create, edit metadata, import M3U from a file or a link (download → review → merge or confirmed replace; the link is remembered for one-click *Update from link*), export, validate |
 | Stream monitoring | Background checks with a worker pool, per-host spacing, retries, timeouts, a schedule, SSRF protection |
 | Publishing & versions | Validate, preview (entry diff + file diff), publish as one Git commit, conflict detection and reconciliation, discard |
 | Change history | Git commits (with files) and the admin audit log, with filters |
@@ -48,7 +48,8 @@ docker/    nginx configs (SPA server and reverse proxy)
 ```
 
 Operational data is kept as small JSON files in `DATA_DIR`, written atomically: `catalog.json` (working copy),
-`audit.json`, `monitoring.json`, `publications.json`, `settings.json`, `categories.json`, `notifications.json`.
+`audit.json`, `monitoring.json`, `publications.json`, `settings.json`, `categories.json`, `notifications.json`,
+`playlist-sources.json` (links playlists were imported from).
 In Docker this directory is the `admin-data` volume.
 
 ### Publishing flow
@@ -207,13 +208,25 @@ HEAD is tried first, with part of the time budget. A failed or unsupported HEAD 
 
 A check is a technical diagnostic run from the admin server. It does not guarantee that every Android device can play the stream.
 
+### Import from a link
+
+The admin server downloads the link, not the browser. It uses the same protection as stream checks:
+- only http/https;
+- private, local and metadata addresses are blocked, and every redirect is re-checked;
+- at most 20 MB, with a 30 s timeout;
+- the charset the server declares is respected.
+
+A link that returns a web page instead of an M3U is rejected. The downloaded entries go through the usual review step, and nothing changes until you confirm.
+
+The link is stored only in the admin. It is not added to `manifest.json`, and the Android app does not see it.
+
 ## Manual test checklist
 
 1. Log in and log out, and check the rate limit after 5 failed attempts.
 2. Add a TV channel and edit it. Check that its `tvg-id` stays the same and that it shows as *new* or *edited*.
 3. Delete a TV channel (a confirmation is required).
 4. Add a radio station to *GuralTV Extra*. It gets `radio="true"` and appears on the Radio page.
-5. Import an M3U file. Review the duplicates and errors, then merge. Replace requires ticking the confirmation.
+5. Import an M3U file, and import a playlist from a link (*Import from link*, then *Update from link*). Review the duplicates and errors, then merge. Replace requires ticking the confirmation.
 6. Change a stream URL and move a channel to another category. Rename a category.
 7. Check one stream, the selected streams and all streams. Then use *Retry failed*.
 8. Open the preview and check the added, removed and modified entries, the versions, the SHA-256 values and the file diffs.

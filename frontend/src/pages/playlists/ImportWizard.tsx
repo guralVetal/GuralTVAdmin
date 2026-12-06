@@ -1,17 +1,22 @@
-import { Alert, Button, Checkbox, Form, Input, Modal, Radio, Result, Select, Space, Steps, Table, Tag, Tooltip, Typography, Upload } from 'antd';
-import { FileUp } from 'lucide-react';
-import { useState } from 'react';
+import { Alert, Button, Checkbox, Form, Input, Modal, Radio, Result, Segmented, Select, Space, Steps, Table, Tag, Tooltip, Typography, Upload } from 'antd';
+import { FileUp, Link2 } from 'lucide-react';
+import { useEffect, useState } from 'react';
 import { useAction, usePlaylists } from '../../hooks/queries';
 import { api, errorMessage } from '../../services/api';
 import type { ImportPreview, ImportPreviewEntry } from '../../types';
 
 const MAX_SIZE = 20 * 1024 * 1024;
 
-export function ImportWizard({ open, playlistId: initialPlaylist, onClose }: { open: boolean; playlistId?: string; onClose: () => void }) {
+type Source = 'file' | 'url';
+
+export function ImportWizard({ open, playlistId: initialPlaylist, url: initialUrl, onClose }: { open: boolean; playlistId?: string; url?: string; onClose: () => void }) {
   const { data: playlists } = usePlaylists();
   const [step, setStep] = useState(0);
   const [playlistId, setPlaylistId] = useState<string | undefined>(initialPlaylist);
-  const [file, setFile] = useState<{ name: string; content: string } | null>(null);
+  const [source, setSource] = useState<Source>(initialUrl !== undefined ? 'url' : 'file');
+  const [url, setUrl] = useState(initialUrl ?? '');
+  const [fetching, setFetching] = useState(false);
+  const [file, setFile] = useState<{ name: string; content: string; sourceUrl?: string; size?: number } | null>(null);
   const [preview, setPreview] = useState<ImportPreview | null>(null);
   const [selected, setSelected] = useState<number[]>([]);
   const [mode, setMode] = useState<'merge' | 'replace'>('merge');
@@ -21,16 +26,49 @@ export function ImportWizard({ open, playlistId: initialPlaylist, onClose }: { o
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<{ added: number; skipped: number; removed: number } | null>(null);
 
+  useEffect(() => {
+    if (!open) return;
+    setPlaylistId(initialPlaylist);
+    setSource(initialUrl !== undefined ? 'url' : 'file');
+    setUrl(initialUrl ?? '');
+  }, [open, initialPlaylist, initialUrl]);
+
+  // Pre-fill the remembered link of the chosen playlist.
+  useEffect(() => {
+    const saved = playlists?.find((p) => p.id === playlistId)?.source?.url;
+    if (open && source === 'url' && !url && saved) setUrl(saved);
+  }, [open, playlistId, playlists, source, url]);
+
+  const urlValid = /^https?:\/\/\S+$/i.test(url.trim());
+
+  /** The server downloads the link (with SSRF protection); the browser never fetches it directly. */
+  const fetchUrl = async (): Promise<{ name: string; content: string; sourceUrl: string } | null> => {
+    setFetching(true);
+    setParseError(null);
+    try {
+      const { data } = await api.post<{ content: string; filename: string; finalUrl: string; size: number }>('/playlists/import/fetch', { url: url.trim() });
+      const f = { name: data.filename, content: data.content, sourceUrl: url.trim(), size: data.size };
+      setFile(f);
+      return f;
+    } catch (e) {
+      setParseError(errorMessage(e));
+      return null;
+    } finally {
+      setFetching(false);
+    }
+  };
+
   const apply = useAction(
     () =>
       api
-        .post('/playlists/import', { playlistId, content: file!.content, filename: file!.name, mode, selected, confirmReplace: mode === 'replace' ? confirmReplace : undefined, group: group || undefined })
+        .post('/playlists/import', { playlistId, content: file!.content, filename: file!.name, mode, selected, confirmReplace: mode === 'replace' ? confirmReplace : undefined, group: group || undefined, sourceUrl: file!.sourceUrl })
         .then((r) => r.data as { added: number; skipped: number; removed: number }),
   );
 
   const reset = () => {
     setStep(0);
     setFile(null);
+    setFetching(false);
     setPreview(null);
     setSelected([]);
     setMode('merge');
@@ -46,10 +84,13 @@ export function ImportWizard({ open, playlistId: initialPlaylist, onClose }: { o
   };
 
   const analyse = async () => {
+    // In link mode, (re)download unless the loaded content already belongs to this link.
+    const f = source === 'url' ? (file?.sourceUrl === url.trim() ? file : await fetchUrl()) : file;
+    if (!f) return;
     setLoading(true);
     setParseError(null);
     try {
-      const { data } = await api.post<ImportPreview>('/playlists/import/preview', { playlistId, content: file!.content, filename: file!.name });
+      const { data } = await api.post<ImportPreview>('/playlists/import/preview', { playlistId, content: f.content, filename: f.name });
       setPreview(data);
       setSelected(data.entries.filter((e) => e.valid && !e.duplicateOf && e.duplicateInFile === null).map((e) => e.index));
       setStep(1);
@@ -89,36 +130,67 @@ export function ImportWizard({ open, playlistId: initialPlaylist, onClose }: { o
 
   return (
     <Modal open={open} onCancel={close} title="Import M3U / M3U8" width={980} footer={null} destroyOnHidden>
-      <Steps size="small" current={step} style={{ marginBottom: 20 }} items={[{ title: 'Select file' }, { title: 'Review entries' }, { title: 'Confirm' }, { title: 'Done' }]} />
+      <Steps size="small" current={step} style={{ marginBottom: 20 }} items={[{ title: 'Select source' }, { title: 'Review entries' }, { title: 'Confirm' }, { title: 'Done' }]} />
 
       {step === 0 && (
         <Form layout="vertical">
           <Form.Item label="Target playlist" required>
             <Select value={playlistId} onChange={setPlaylistId} placeholder="Choose playlist" options={(playlists ?? []).map((p) => ({ value: p.id, label: `${p.name} (${p.type}, ${p.entries} entries)` }))} />
           </Form.Item>
-          <Form.Item label="M3U file" required>
-            <Upload.Dragger
-              accept=".m3u,.m3u8,audio/x-mpegurl,application/vnd.apple.mpegurl,text/plain"
-              maxCount={1}
-              showUploadList={false}
-              beforeUpload={(f) => {
-                if (f.size > MAX_SIZE) {
-                  setParseError('File is larger than 20 MB');
-                  return Upload.LIST_IGNORE;
-                }
-                void f.text().then((content) => setFile({ name: f.name, content }));
-                return false;
-              }}
-            >
-              <p><FileUp size={28} /></p>
-              <p>{file ? <b>{file.name}</b> : 'Click or drop an .m3u / .m3u8 file'}</p>
-              <p className="muted small">The file is parsed on the server; nothing is changed until you confirm.</p>
-            </Upload.Dragger>
+          <Form.Item label="Source">
+            <Segmented<Source>
+              value={source}
+              onChange={(v) => { setSource(v); setFile(null); setParseError(null); }}
+              options={[
+                { value: 'file', label: <Space size={6}><FileUp size={14} />File</Space> },
+                { value: 'url', label: <Space size={6}><Link2 size={14} />Link (URL)</Space> },
+              ]}
+            />
           </Form.Item>
+          {source === 'url' ? (
+            <Form.Item
+              label="Playlist link"
+              required
+              help="The admin server downloads the M3U/M3U8 (max 20 MB). Private and local network addresses are blocked. The link is remembered for this playlist so it can be updated later."
+            >
+              <Input
+                value={url}
+                onChange={(e) => { setUrl(e.target.value); if (file?.sourceUrl !== e.target.value.trim()) setFile(null); }}
+                onPressEnter={() => urlValid && playlistId && void analyse()}
+                placeholder="https://example.com/playlist.m3u"
+                prefix={<Link2 size={14} className="muted" />}
+                allowClear
+                autoFocus
+              />
+              {file?.sourceUrl && file.sourceUrl === url.trim() && <div className="muted small" style={{ marginTop: 6 }}>Downloaded {file.name}{file.size ? ` · ${(file.size / 1024).toFixed(0)} KB` : ''}</div>}
+            </Form.Item>
+          ) : (
+            <Form.Item label="M3U file" required>
+              <Upload.Dragger
+                accept=".m3u,.m3u8,audio/x-mpegurl,application/vnd.apple.mpegurl,text/plain"
+                maxCount={1}
+                showUploadList={false}
+                beforeUpload={(f) => {
+                  if (f.size > MAX_SIZE) {
+                    setParseError('File is larger than 20 MB');
+                    return Upload.LIST_IGNORE;
+                  }
+                  void f.text().then((content) => setFile({ name: f.name, content: content.replace(/^\uFEFF/, '') }));
+                  return false;
+                }}
+              >
+                <p><FileUp size={28} /></p>
+                <p>{file ? <b>{file.name}</b> : 'Click or drop an .m3u / .m3u8 file'}</p>
+                <p className="muted small">The file is parsed on the server; nothing is changed until you confirm.</p>
+              </Upload.Dragger>
+            </Form.Item>
+          )}
           {parseError && <Alert type="error" showIcon message={parseError} style={{ marginBottom: 12 }} />}
           <Space style={{ justifyContent: 'flex-end', width: '100%' }}>
             <Button onClick={close}>Cancel</Button>
-            <Button type="primary" disabled={!file || !playlistId} loading={loading} onClick={() => void analyse()}>Parse file</Button>
+            <Button type="primary" disabled={!playlistId || (source === 'url' ? !urlValid : !file)} loading={loading || fetching} onClick={() => void analyse()}>
+              {source === 'url' ? (fetching ? 'Downloading…' : 'Download & parse') : 'Parse file'}
+            </Button>
           </Space>
         </Form>
       )}

@@ -1,5 +1,5 @@
 import { Alert, App, Badge, Button, Card, Dropdown, Form, Input, Modal, Select, Space, Switch, Table, Tag, Tooltip, Typography } from 'antd';
-import { CheckCircle2, Download, ExternalLink, ListMusic, MoreHorizontal, Pencil, Plus, Upload } from 'lucide-react';
+import { CheckCircle2, Download, ExternalLink, Link2, ListMusic, MoreHorizontal, Pencil, Plus, RefreshCw, Upload } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { PageHeader } from '../../components/PageHeader';
@@ -10,12 +10,26 @@ import type { PlaylistOverview, ValidationResult } from '../../types';
 import { fmtAgo, shortSha } from '../../utils/format';
 import { ImportWizard } from './ImportWizard';
 
-export function PlaylistMetaModal({ playlist, creating, onClose }: { playlist: PlaylistOverview | null; creating: boolean; onClose: () => void }) {
-  const [v, setV] = useState({ id: '', name: '', description: '', type: 'TV', epgUrl: '' });
+const EMPTY = { id: '', name: '', description: '', type: 'TV', epgUrl: '', sourceUrl: '' };
+
+export function PlaylistMetaModal({
+  playlist,
+  creating,
+  onClose,
+  onCreated,
+}: {
+  playlist: PlaylistOverview | null;
+  creating: boolean;
+  onClose: () => void;
+  /** Called after creation when a link was entered, to continue with the import. */
+  onCreated?: (id: string, sourceUrl: string) => void;
+}) {
+  const [v, setV] = useState(EMPTY);
   useEffect(() => {
-    if (playlist) setV({ id: playlist.id, name: playlist.name, description: playlist.description ?? '', type: playlist.type, epgUrl: playlist.epgUrl ?? '' });
-    else setV({ id: '', name: '', description: '', type: 'TV', epgUrl: '' });
+    if (playlist) setV({ ...EMPTY, id: playlist.id, name: playlist.name, description: playlist.description ?? '', type: playlist.type, epgUrl: playlist.epgUrl ?? '' });
+    else setV(EMPTY);
   }, [playlist, creating]);
+  const sourceOk = !v.sourceUrl.trim() || /^https?:\/\/\S+$/i.test(v.sourceUrl.trim());
   const save = useAction(
     (): Promise<unknown> =>
       creating
@@ -24,7 +38,7 @@ export function PlaylistMetaModal({ playlist, creating, onClose }: { playlist: P
     creating ? 'Playlist created in the working copy' : 'Playlist updated',
   );
   return (
-    <Modal open={creating || !!playlist} title={creating ? 'New playlist' : `Edit ${playlist?.name}`} onCancel={onClose} okButtonProps={{ loading: save.isPending, disabled: !v.name || (creating && !v.id) }} onOk={async () => { await save.mutateAsync(undefined); onClose(); }} destroyOnHidden>
+    <Modal open={creating || !!playlist} title={creating ? 'New playlist' : `Edit ${playlist?.name}`} onCancel={onClose} okButtonProps={{ loading: save.isPending, disabled: !v.name || (creating && !v.id) || !sourceOk }} okText={creating && v.sourceUrl.trim() ? 'Create & import' : undefined} onOk={async () => { await save.mutateAsync(undefined); onClose(); if (creating && v.sourceUrl.trim()) onCreated?.(v.id, v.sourceUrl.trim()); }} destroyOnHidden>
       <Form layout="vertical">
         {creating && (
           <>
@@ -43,8 +57,25 @@ export function PlaylistMetaModal({ playlist, creating, onClose }: { playlist: P
         <Form.Item label="Description">
           <Input.TextArea rows={2} value={v.description} onChange={(e) => setV({ ...v, description: e.target.value })} />
         </Form.Item>
+        {creating && (
+          <Form.Item
+            label="Import channels from a link (optional)"
+            validateStatus={sourceOk ? undefined : 'error'}
+            help={sourceOk ? 'An M3U/M3U8 link. After the playlist is created, its channels are downloaded and shown for review before anything is added.' : 'Use an http:// or https:// link'}
+          >
+            <Input value={v.sourceUrl} onChange={(e) => setV({ ...v, sourceUrl: e.target.value })} placeholder="https://example.com/playlist.m3u" prefix={<Link2 size={14} className="muted" />} allowClear />
+          </Form.Item>
+        )}
         {!creating && (
-          <Form.Item label="EPG URL (optional, HTTPS)">
+          <Form.Item
+            label="EPG URL (optional, HTTPS)"
+            validateStatus={/\.m3u8?(\?|#|$)/i.test(v.epgUrl.trim()) ? 'warning' : undefined}
+            help={
+              /\.m3u8?(\?|#|$)/i.test(v.epgUrl.trim())
+                ? 'This looks like an M3U playlist, not a TV guide. To add channels from a link, use "Import from link".'
+                : 'XMLTV programme guide (.xml or .xml.gz) for channel schedules. Not a playlist link.'
+            }
+          >
             <Input value={v.epgUrl} onChange={(e) => setV({ ...v, epgUrl: e.target.value })} placeholder="https://…/guide.xml" />
           </Form.Item>
         )}
@@ -76,7 +107,7 @@ export function PlaylistsPage() {
   const { data, isLoading } = usePlaylists();
   const [editing, setEditing] = useState<PlaylistOverview | null>(null);
   const [creating, setCreating] = useState(false);
-  const [importing, setImporting] = useState<{ id?: string } | null>(sp.get('import') ? {} : null);
+  const [importing, setImporting] = useState<{ id?: string; url?: string } | null>(sp.get('import') ? {} : null);
   const toggle = useAction(({ id, enabled }: { id: string; enabled: boolean }) => api.put(`/playlists/${id}`, { enabled }), 'Playlist state updated');
 
   const confirmToggle = (p: PlaylistOverview) =>
@@ -95,6 +126,7 @@ export function PlaylistsPage() {
         extra={
           <Space wrap>
             <Button icon={<Upload size={15} />} onClick={() => setImporting({})}>Import M3U</Button>
+            <Button icon={<Link2 size={15} />} onClick={() => setImporting({ url: '' })}>Import from link</Button>
             <Button type="primary" icon={<Plus size={15} />} onClick={() => setCreating(true)}>New playlist</Button>
           </Space>
         }
@@ -117,6 +149,11 @@ export function PlaylistsPage() {
                   <div className="sub">
                     <span className="mono muted">{p.id}</span>
                     {p.pending && <Badge status="processing" text={p.isNew ? 'new' : 'unpublished changes'} />}
+                    {p.source && (
+                      <Tooltip title={`Imported from ${p.source.url} · ${fmtAgo(p.source.lastImportAt)}`}>
+                        <Link2 size={12} className="muted" />
+                      </Tooltip>
+                    )}
                   </div>
                 </div>
               ),
@@ -142,6 +179,9 @@ export function PlaylistsPage() {
                       { key: 'open', icon: <ListMusic size={14} />, label: 'Open / edit contents', onClick: () => nav(`/playlists/${p.id}`) },
                       { key: 'meta', icon: <Pencil size={14} />, label: 'Edit details', onClick: () => setEditing(p) },
                       { key: 'import', icon: <Upload size={14} />, label: 'Import M3U', onClick: () => setImporting({ id: p.id }) },
+                      ...(p.source
+                        ? [{ key: 'refresh-src', icon: <RefreshCw size={14} />, label: 'Update from link', onClick: () => setImporting({ id: p.id, url: p.source!.url }) }]
+                        : [{ key: 'import-url', icon: <Link2 size={14} />, label: 'Import from link', onClick: () => setImporting({ id: p.id, url: '' }) }]),
                       { key: 'export', icon: <Download size={14} />, label: <a href={`/api/playlists/${p.id}/export`}>Export working copy</a> },
                       ...(p.isNew ? [] : [{ key: 'export-pub', icon: <Download size={14} />, label: <a href={`/api/playlists/${p.id}/export?source=published`}>Export published</a> }]),
                       { key: 'raw', icon: <ExternalLink size={14} />, label: <a href={p.url} target="_blank" rel="noreferrer noopener">Open public URL</a> },
@@ -161,8 +201,8 @@ export function PlaylistsPage() {
           Playlist versions and SHA-256 checksums are recalculated automatically at publication, following tools/update_manifest.py.
         </Typography.Paragraph>
       </Card>
-      <PlaylistMetaModal playlist={editing} creating={creating} onClose={() => { setEditing(null); setCreating(false); }} />
-      <ImportWizard open={!!importing} playlistId={importing?.id} onClose={() => { setImporting(null); if (sp.get('import')) setSp({}, { replace: true }); }} />
+      <PlaylistMetaModal playlist={editing} creating={creating} onClose={() => { setEditing(null); setCreating(false); }} onCreated={(id, url) => setImporting({ id, url })} />
+      <ImportWizard open={!!importing} playlistId={importing?.id} url={importing?.url} onClose={() => { setImporting(null); if (sp.get('import')) setSp({}, { replace: true }); }} />
     </>
   );
 }

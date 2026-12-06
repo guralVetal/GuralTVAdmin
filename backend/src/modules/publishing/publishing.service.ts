@@ -74,6 +74,9 @@ export class PublishingService {
     }
     const s = this.catalog.state();
     for (const p of s.manifest.playlists) {
+      if (p.epgUrl && /\.m3u8?(\?|#|$)/i.test(p.epgUrl)) {
+        issues.push({ level: 'warning', playlistId: p.id, message: `${p.id}: the EPG URL points to an M3U playlist (${p.epgUrl}). EPG must be an XMLTV programme guide (.xml / .xml.gz); to import channels from a link use "Import from link".` });
+      }
       const views = this.catalog.allEntries({ playlistId: p.id });
       const baseViews = new Map(
         (s.baseDocs[p.id]?.entries ?? []).map((e, i) => [e.uid, toView(e, i, p, null)] as const),
@@ -85,7 +88,7 @@ export class PublishingService {
         const where = `${p.id}: "${v.name}"`;
         if (!v.group) issues.push({ level: 'warning', playlistId: p.id, message: `${where} has no category` });
         if (v.logo && !isHttpUrl(v.logo)) issues.push({ level: 'warning', playlistId: p.id, message: `${where} has a logo URL the app will ignore` });
-        if (v.url.startsWith('http://')) issues.push({ level: 'warning', playlistId: p.id, message: `${where} uses plain HTTP` });
+        if (v.url.startsWith('http://')) issues.push({ level: 'warning', playlistId: p.id, message: `${where} uses plain HTTP (the app allows it, but the stream is unencrypted and some networks block it)` });
         const u = v.url.toLowerCase();
         if (urls.has(u)) issues.push({ level: 'warning', playlistId: p.id, message: `${where} duplicates the stream URL of "${urls.get(u)}"` });
         urls.set(u, v.name);

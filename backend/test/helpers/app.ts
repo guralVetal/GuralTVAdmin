@@ -10,7 +10,7 @@ import { FakeGitHub } from './fakeGithub.js';
 
 export const PASSWORD = 'correct horse battery';
 
-export async function setup(opts: { checker?: typeof checkStream; github?: FakeGitHub } = {}) {
+export async function setup(opts: { checker?: typeof checkStream; github?: FakeGitHub; env?: Record<string, string> } = {}) {
   const dataDir = mkdtempSync(path.join(tmpdir(), 'gtv-admin-'));
   const config = loadConfig({
     NODE_ENV: 'test',
@@ -20,6 +20,7 @@ export async function setup(opts: { checker?: typeof checkStream; github?: FakeG
     GITHUB_OWNER: 'guralVetal',
     GITHUB_REPOSITORY: 'iptv-playlists',
     GITHUB_BRANCH: 'main',
+    ...opts.env,
   });
   const github = opts.github ?? FakeGitHub.fromFixtures();
   const ctx = createContext(config, github, opts.checker);
