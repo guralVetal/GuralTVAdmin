@@ -1,6 +1,6 @@
 import { Alert, Button, Checkbox, Form, Input, Modal, Radio, Result, Segmented, Select, Space, Steps, Table, Tag, Tooltip, Typography, Upload } from 'antd';
 import { FileUp, Link2 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useAction, usePlaylists } from '../../hooks/queries';
 import { api, errorMessage } from '../../services/api';
 import type { ImportPreview, ImportPreviewEntry } from '../../types';
@@ -8,6 +8,20 @@ import type { ImportPreview, ImportPreviewEntry } from '../../types';
 const MAX_SIZE = 20 * 1024 * 1024;
 
 type Source = 'file' | 'url';
+type Mode = 'merge' | 'replace-groups' | 'replace';
+
+/** '' stands for entries without a category, both here and in the API. */
+const catLabel = (key: string) => key || '(no category)';
+const isFresh = (e: ImportPreviewEntry) => e.valid && !e.duplicateOf && e.duplicateInFile === null;
+
+interface CategoryRow {
+  key: string;
+  total: number;
+  fresh: number;
+  duplicates: number;
+  invalid: number;
+  isNew: boolean;
+}
 
 export function ImportWizard({ open, playlistId: initialPlaylist, url: initialUrl, onClose }: { open: boolean; playlistId?: string; url?: string; onClose: () => void }) {
   const { data: playlists } = usePlaylists();
@@ -19,7 +33,9 @@ export function ImportWizard({ open, playlistId: initialPlaylist, url: initialUr
   const [file, setFile] = useState<{ name: string; content: string; sourceUrl?: string; size?: number } | null>(null);
   const [preview, setPreview] = useState<ImportPreview | null>(null);
   const [selected, setSelected] = useState<number[]>([]);
-  const [mode, setMode] = useState<'merge' | 'replace'>('merge');
+  const [groups, setGroups] = useState<string[]>([]);
+  const [catSearch, setCatSearch] = useState('');
+  const [mode, setMode] = useState<Mode>('merge');
   const [confirmReplace, setConfirmReplace] = useState(false);
   const [group, setGroup] = useState('');
   const [parseError, setParseError] = useState<string | null>(null);
@@ -41,6 +57,39 @@ export function ImportWizard({ open, playlistId: initialPlaylist, url: initialUr
 
   const urlValid = /^https?:\/\/\S+$/i.test(url.trim());
 
+  // What was picked the last time this playlist was imported from the same link.
+  const savedSource = playlists?.find((p) => p.id === playlistId)?.source ?? null;
+  const remembered = savedSource && file?.sourceUrl && savedSource.url === file.sourceUrl ? savedSource : null;
+
+  const categories = useMemo<CategoryRow[]>(() => {
+    if (!preview) return [];
+    const map = new Map<string, CategoryRow>();
+    for (const e of preview.entries) {
+      const key = e.group ?? '';
+      const c = map.get(key) ?? { key, total: 0, fresh: 0, duplicates: 0, invalid: 0, isNew: !!remembered?.knownGroups && !remembered.knownGroups.includes(key) };
+      c.total++;
+      if (!e.valid) c.invalid++;
+      else if (e.duplicateOf || e.duplicateInFile !== null) c.duplicates++;
+      else c.fresh++;
+      map.set(key, c);
+    }
+    return [...map.values()];
+  }, [preview, remembered]);
+
+  const missingRemembered = remembered?.groups?.filter((g) => !categories.some((c) => c.key === g)) ?? [];
+  const allGroups = categories.length > 0 && groups.length === categories.length;
+  const groupSet = useMemo(() => new Set(groups), [groups]);
+  const shownEntries = useMemo(() => (preview?.entries ?? []).filter((e) => groupSet.has(e.group ?? '')), [preview, groupSet]);
+  const visibleCategories = categories.filter((c) => catLabel(c.key).toLowerCase().includes(catSearch.trim().toLowerCase()));
+
+  /** Categories a "replace selected categories" import clears in the target playlist. */
+  const replaceScope = group.trim() ? [group.trim()] : groups;
+  const replaceRemoves = useMemo(() => {
+    if (!preview) return 0;
+    const scope = new Set(replaceScope.map((g) => g.toLowerCase()));
+    return Object.entries(preview.currentCategories ?? {}).reduce((n, [g, c]) => n + (scope.has(g.toLowerCase()) ? c : 0), 0);
+  }, [preview, replaceScope]);
+
   /** The server downloads the link (with SSRF protection); the browser never fetches it directly. */
   const fetchUrl = async (): Promise<{ name: string; content: string; sourceUrl: string } | null> => {
     setFetching(true);
@@ -61,7 +110,7 @@ export function ImportWizard({ open, playlistId: initialPlaylist, url: initialUr
   const apply = useAction(
     () =>
       api
-        .post('/playlists/import', { playlistId, content: file!.content, filename: file!.name, mode, selected, confirmReplace: mode === 'replace' ? confirmReplace : undefined, group: group || undefined, sourceUrl: file!.sourceUrl })
+        .post('/playlists/import', { playlistId, content: file!.content, filename: file!.name, mode, selected, groups, confirmReplace: mode === 'merge' ? undefined : confirmReplace, group: group || undefined, sourceUrl: file!.sourceUrl })
         .then((r) => r.data as { added: number; skipped: number; removed: number }),
   );
 
@@ -71,6 +120,8 @@ export function ImportWizard({ open, playlistId: initialPlaylist, url: initialUr
     setFetching(false);
     setPreview(null);
     setSelected([]);
+    setGroups([]);
+    setCatSearch('');
     setMode('merge');
     setConfirmReplace(false);
     setGroup('');
@@ -92,7 +143,10 @@ export function ImportWizard({ open, playlistId: initialPlaylist, url: initialUr
     try {
       const { data } = await api.post<ImportPreview>('/playlists/import/preview', { playlistId, content: f.content, filename: f.name });
       setPreview(data);
-      setSelected(data.entries.filter((e) => e.valid && !e.duplicateOf && e.duplicateInFile === null).map((e) => e.index));
+      // Pre-select what was picked last time from this link; otherwise every category.
+      const keys = [...new Set(data.entries.map((e) => e.group ?? ''))];
+      const saved = savedSource && savedSource.url === f.sourceUrl ? savedSource.groups : undefined;
+      setGroups(saved ? keys.filter((k) => saved.includes(k)) : keys);
       setStep(1);
     } catch (e) {
       setParseError(errorMessage(e));
@@ -101,11 +155,33 @@ export function ImportWizard({ open, playlistId: initialPlaylist, url: initialUr
     }
   };
 
+  const toReview = () => {
+    setSelected(shownEntries.filter(isFresh).map((e) => e.index));
+    setStep(2);
+  };
+
   const confirm = async () => {
     const r = await apply.mutateAsync(undefined);
     setResult(r);
-    setStep(3);
+    setStep(4);
   };
+
+  const categoryColumns = [
+    {
+      title: 'Category',
+      dataIndex: 'key',
+      render: (k: string, c: CategoryRow) => (
+        <Space size={6}>
+          <span className={k ? '' : 'muted'}>{catLabel(k)}</span>
+          {c.isNew && <Tooltip title="Not in this source at the last import"><Tag color="processing">new</Tag></Tooltip>}
+        </Space>
+      ),
+    },
+    { title: 'Entries', dataIndex: 'total', width: 90, align: 'right' as const },
+    { title: 'To add', dataIndex: 'fresh', width: 90, align: 'right' as const, render: (v: number) => (v ? <b>{v}</b> : <span className="muted">0</span>) },
+    { title: 'Duplicates', dataIndex: 'duplicates', width: 100, align: 'right' as const, render: (v: number) => (v ? v : <span className="muted">0</span>) },
+    { title: 'Invalid', dataIndex: 'invalid', width: 80, align: 'right' as const, render: (v: number) => (v ? <Typography.Text type="danger">{v}</Typography.Text> : <span className="muted">0</span>) },
+  ];
 
   const columns = [
     { title: '#', dataIndex: 'index', width: 50, render: (i: number) => i + 1 },
@@ -130,7 +206,7 @@ export function ImportWizard({ open, playlistId: initialPlaylist, url: initialUr
 
   return (
     <Modal open={open} onCancel={close} title="Import M3U / M3U8" width={980} footer={null} destroyOnHidden>
-      <Steps size="small" current={step} style={{ marginBottom: 20 }} items={[{ title: 'Select source' }, { title: 'Review entries' }, { title: 'Confirm' }, { title: 'Done' }]} />
+      <Steps size="small" current={step} style={{ marginBottom: 20 }} items={[{ title: 'Select source' }, { title: 'Categories' }, { title: 'Review entries' }, { title: 'Confirm' }, { title: 'Done' }]} />
 
       {step === 0 && (
         <Form layout="vertical">
@@ -197,10 +273,55 @@ export function ImportWizard({ open, playlistId: initialPlaylist, url: initialUr
 
       {step === 1 && preview && (
         <>
+          <Space wrap style={{ marginBottom: 12, justifyContent: 'space-between', width: '100%' }}>
+            <Space wrap>
+              <Tag>{categories.length} categories</Tag>
+              <Tag>{preview.summary.total} entries</Tag>
+              {remembered?.groups && <Tooltip title="Selection remembered from the last import from this link"><Tag color="processing">remembered selection</Tag></Tooltip>}
+            </Space>
+            <Space>
+              <Input size="small" value={catSearch} onChange={(e) => setCatSearch(e.target.value)} placeholder="Find category" allowClear style={{ width: 200 }} />
+              <Button size="small" onClick={() => setGroups([...new Set([...groups, ...visibleCategories.map((c) => c.key)])])}>Select all</Button>
+              <Button size="small" onClick={() => setGroups(groups.filter((g) => !visibleCategories.some((c) => c.key === g)))}>Select none</Button>
+            </Space>
+          </Space>
+          {missingRemembered.length > 0 && (
+            <Alert type="warning" showIcon style={{ marginBottom: 12 }} message={`No longer in the source: ${missingRemembered.map(catLabel).join(', ')}`} />
+          )}
+          {categories.some((c) => c.isNew) && (
+            <Alert type="info" showIcon style={{ marginBottom: 12 }} message={`New in the source since the last import: ${categories.filter((c) => c.isNew).map((c) => catLabel(c.key)).join(', ')}`} />
+          )}
+          <Table
+            rowKey="key"
+            size="small"
+            dataSource={visibleCategories}
+            columns={categoryColumns}
+            scroll={{ y: 380 }}
+            pagination={false}
+            rowSelection={{
+              selectedRowKeys: groups,
+              preserveSelectedRowKeys: true,
+              onChange: (k) => setGroups(k as string[]),
+            }}
+          />
+          <Space style={{ justifyContent: 'space-between', width: '100%', marginTop: 12 }}>
+            <Button onClick={() => setStep(0)}>Back</Button>
+            <Space>
+              <span className="muted small">
+                {groups.length} of {categories.length} categories · {shownEntries.length} entries
+              </span>
+              <Button type="primary" disabled={!groups.length} onClick={toReview}>Continue</Button>
+            </Space>
+          </Space>
+        </>
+      )}
+
+      {step === 2 && preview && (
+        <>
           <Space wrap style={{ marginBottom: 12 }}>
-            <Tag>{preview.summary.total} entries</Tag>
-            <Tag color="success">{preview.summary.valid} valid</Tag>
-            <Tag color="warning">{preview.summary.duplicates} duplicates</Tag>
+            <Tag>{shownEntries.length} entries{allGroups ? '' : ` in ${groups.length} categories`}</Tag>
+            <Tag color="success">{shownEntries.filter((e) => e.valid).length} valid</Tag>
+            <Tag color="warning">{shownEntries.filter((e) => e.duplicateOf || e.duplicateInFile !== null).length} duplicates</Tag>
             <Tag color={preview.summary.errors ? 'error' : 'default'}>{preview.summary.errors} parse errors</Tag>
             {!preview.hasHeader && <Tag color="warning">no #EXTM3U header</Tag>}
           </Space>
@@ -216,55 +337,65 @@ export function ImportWizard({ open, playlistId: initialPlaylist, url: initialUr
           <Table
             rowKey="index"
             size="small"
-            dataSource={preview.entries}
+            dataSource={shownEntries}
             columns={columns}
             scroll={{ y: 380 }}
             pagination={false}
             rowSelection={{ selectedRowKeys: selected, onChange: (k) => setSelected(k as number[]), getCheckboxProps: (e) => ({ disabled: !e.valid }) }}
           />
           <Space style={{ justifyContent: 'space-between', width: '100%', marginTop: 12 }}>
-            <Button onClick={() => setStep(0)}>Back</Button>
+            <Button onClick={() => setStep(1)}>Back</Button>
             <Space>
               <span className="muted small">{selected.length} selected</span>
-              <Button type="primary" disabled={!selected.length} onClick={() => setStep(2)}>Continue</Button>
+              <Button type="primary" disabled={!selected.length} onClick={() => setStep(3)}>Continue</Button>
             </Space>
           </Space>
         </>
       )}
 
-      {step === 2 && preview && (
+      {step === 3 && preview && (
         <Form layout="vertical">
           <Form.Item label="Import mode">
             <Radio.Group value={mode} onChange={(e) => setMode(e.target.value)}>
               <Space direction="vertical">
                 <Radio value="merge">Merge — append {selected.length} entries to “{preview.playlist.name}” (duplicates are skipped)</Radio>
-                <Radio value="replace">Replace — remove the {preview.summary.currentEntries} current entries and keep only the imported ones</Radio>
+                <Radio value="replace-groups">
+                  Replace selected categories — remove the {replaceRemoves} current entries in {replaceScope.length === 1 ? `“${catLabel(replaceScope[0])}”` : `${replaceScope.length} categories`}, then import; other categories stay as they are
+                </Radio>
+                <Radio value="replace">Replace everything — remove all {preview.summary.currentEntries} current entries and keep only the imported ones</Radio>
               </Space>
             </Radio.Group>
           </Form.Item>
-          {mode === 'replace' && (
+          {mode !== 'merge' && (
             <Alert
               type="warning"
               showIcon
               style={{ marginBottom: 12 }}
-              message="Replacing removes the existing channels of this playlist from the working copy"
+              message={
+                mode === 'replace'
+                  ? 'Replacing removes the existing channels of this playlist from the working copy'
+                  : `Replacing removes ${replaceRemoves} channel(s) of the chosen categories from the working copy, including manual edits to them`
+              }
               description={<Checkbox checked={confirmReplace} onChange={(e) => setConfirmReplace(e.target.checked)}>I understand and want to replace the playlist content</Checkbox>}
             />
           )}
-          <Form.Item label="Assign category (optional)" help="Overrides group-title for all imported entries">
+          <Form.Item
+            label="Assign category (optional)"
+            help={mode === 'replace-groups' ? 'Overrides group-title for all imported entries; then this category is the one replaced' : 'Overrides group-title for all imported entries'}
+          >
             <Input value={group} onChange={(e) => setGroup(e.target.value)} placeholder="Keep categories from the file" />
           </Form.Item>
           <Typography.Paragraph type="secondary">Changes go to the working copy. Publish them from “Publishing & Versions”.</Typography.Paragraph>
           <Space style={{ justifyContent: 'space-between', width: '100%' }}>
-            <Button onClick={() => setStep(1)}>Back</Button>
-            <Button type="primary" danger={mode === 'replace'} disabled={mode === 'replace' && !confirmReplace} loading={apply.isPending} onClick={() => void confirm()}>
-              {mode === 'replace' ? 'Replace playlist content' : `Import ${selected.length} entries`}
+            <Button onClick={() => setStep(2)}>Back</Button>
+            <Button type="primary" danger={mode !== 'merge'} disabled={mode !== 'merge' && !confirmReplace} loading={apply.isPending} onClick={() => void confirm()}>
+              {mode === 'replace' ? 'Replace playlist content' : mode === 'replace-groups' ? `Replace categories (${selected.length} entries)` : `Import ${selected.length} entries`}
             </Button>
           </Space>
         </Form>
       )}
 
-      {step === 3 && result && (
+      {step === 4 && result && (
         <Result
           status="success"
           title="Import applied to the working copy"

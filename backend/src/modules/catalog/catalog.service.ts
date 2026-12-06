@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { classify, stableKey, type ContentType } from '../../lib/classify.js';
 import { AppError, badRequest, conflict, notFound } from '../../lib/errors.js';
 import { logger } from '../../lib/logger.js';
-import { generateM3u, parseM3u, touch, type M3uEntry } from '../../lib/m3u.js';
+import { entryGroup, generateM3u, parseM3u, touch, type M3uEntry } from '../../lib/m3u.js';
 import {
   applyVersioning,
   parseManifest,
@@ -669,13 +669,23 @@ export class CatalogService {
   }
 
   /** Adds parsed entries to a playlist (merge) or replaces its content (replace). */
-  importEntries(user: string, playlistId: string, entries: M3uEntry[], mode: 'merge' | 'replace') {
+  /**
+   * merge: append, skipping duplicates. replace: drop every current entry first.
+   * replace-groups: drop only the current entries whose category is in `scope` ('' = no category),
+   * so the rest of the playlist stays untouched.
+   */
+  importEntries(user: string, playlistId: string, entries: M3uEntry[], mode: 'merge' | 'replace' | 'replace-groups', scope: string[] = []) {
     const p = this.playlistMeta(playlistId);
     const pType = playlistType(p);
     return this.mutate((s) => {
       const doc = (s.docs[p.id] ??= { header: '#EXTM3U', preamble: [], trailer: [], entries: [] });
-      const removed = mode === 'replace' ? doc.entries.length : 0;
+      const before = doc.entries.length;
       if (mode === 'replace') doc.entries = [];
+      if (mode === 'replace-groups') {
+        const drop = new Set(scope.map((g) => g.trim().toLowerCase()));
+        doc.entries = doc.entries.filter((e) => !drop.has((entryGroup(e) ?? '').toLowerCase()));
+      }
+      const removed = before - doc.entries.length;
       let added = 0;
       let skipped = 0;
       for (const e of entries) {
@@ -687,7 +697,7 @@ export class CatalogService {
         doc.entries.push(entry);
         added++;
       }
-      this.audit.record({ user, action: mode === 'replace' ? 'playlist.replaced' : 'playlist.imported', targetType: 'playlist', targetId: p.id, targetName: p.name, playlistId: p.id, after: { added, skipped, removed } });
+      this.audit.record({ user, action: mode === 'replace' ? 'playlist.replaced' : mode === 'replace-groups' ? 'playlist.replaced-groups' : 'playlist.imported', targetType: 'playlist', targetId: p.id, targetName: p.name, playlistId: p.id, after: { added, skipped, removed, ...(mode === 'replace-groups' ? { categories: scope } : {}) } });
       return { added, skipped, removed };
     });
   }

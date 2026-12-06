@@ -105,7 +105,15 @@ export interface PlaylistOverview {
   pending: boolean;
   isNew: boolean;
   /** Link the playlist was last imported from (admin-only, not published). */
-  source: { url: string; lastImportAt: string; user: string } | null;
+  source: {
+    url: string;
+    lastImportAt: string;
+    user: string;
+    /** Source categories picked at the last import ('' = no category); absent = all. */
+    groups?: string[];
+    /** Every category the source had at the last import. */
+    knownGroups?: string[];
+  } | null;
   lastModified: CommitInfo | null;
   lastPublication: { at: string; commitSha?: string; commitUrl?: string; user: string } | null;
 }
@@ -306,6 +314,8 @@ export interface ImportPreview {
   entries: ImportPreviewEntry[];
   parseErrors: { line: number; message: string; text: string }[];
   summary: { total: number; valid: number; duplicates: number; errors: number; currentEntries: number };
+  /** Current entries of the target playlist per category ('' = no category). */
+  currentCategories: Record<string, number>;
 }
 
 export interface RebaseReport {

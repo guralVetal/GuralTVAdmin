@@ -18,6 +18,10 @@ interface PlaylistSource {
   url: string;
   lastImportAt: string;
   user: string;
+  /** Source categories chosen at the last import ('' = entries without a category); absent = all. */
+  groups?: string[];
+  /** Every category the source had at the last import, to point out new ones next time. */
+  knownGroups?: string[];
 }
 
 const importBase = z.object({
@@ -28,7 +32,9 @@ const importBase = z.object({
 });
 
 const importApply = importBase.extend({
-  mode: z.enum(['merge', 'replace']),
+  mode: z.enum(['merge', 'replace', 'replace-groups']),
+  /** Source categories the admin picked ('' = no category). Required for replace-groups; remembered with the link. */
+  groups: z.array(z.string().trim().max(200)).max(5000).optional(),
   selected: z.array(z.number().int().min(0)).max(100000),
   confirmReplace: z.boolean().optional(),
   group: z.string().trim().max(100).refine((v) => !/["\r\n]/.test(v)).optional(),
@@ -203,6 +209,8 @@ export function playlistRoutes(ctx: Ctx, fetcher: typeof fetchText = fetchText) 
         errors: doc.issues.length,
         currentEntries: ctx.catalog.allEntries({ playlistId: meta.id }).length,
       },
+      // Current entries per category ('' = none), so the wizard can say what a category replace removes.
+      currentCategories: countBy(ctx.catalog.state().docs[meta.id]?.entries ?? [], (e) => entryGroup(e) ?? ''),
     });
   });
 
@@ -229,21 +237,41 @@ export function playlistRoutes(ctx: Ctx, fetcher: typeof fetchText = fetchText) 
 
   r.post('/import', big, (req, res) => {
     const b = parse(importApply, req.body);
-    if (b.mode === 'replace' && !b.confirmReplace) {
+    if ((b.mode === 'replace' || b.mode === 'replace-groups') && !b.confirmReplace) {
       throw badRequest('Replacing the playlist content requires explicit confirmation (confirmReplace: true)');
     }
+    if (b.mode === 'replace-groups' && !b.groups?.length) throw badRequest('Choose the categories to replace');
     const { doc, entries } = analyse(b.playlistId, b.content);
     const wanted = new Set(b.selected);
     const picked = doc.entries
       .filter((_, i) => wanted.has(i) && entries[i].valid)
       .map((e) => (b.group ? applyFields({ ...e, uid: '' } as CatalogEntry, { group: b.group }) : e));
     if (!picked.length) throw badRequest('No valid entries selected');
-    const result = ctx.catalog.importEntries(user(req), b.playlistId, picked, b.mode);
+    // With an assigned category the imported entries land in it, so that is the category to replace.
+    const scope = b.group ? [b.group] : (b.groups ?? []);
+    const result = ctx.catalog.importEntries(user(req), b.playlistId, picked, b.mode, scope);
     if (b.sourceUrl) {
-      sources.update((all) => ({ ...all, [b.playlistId]: { url: b.sourceUrl!, lastImportAt: new Date().toISOString(), user: user(req) } }));
+      const knownGroups = [...new Set(entries.map((e) => e.group ?? ''))];
+      sources.update((all) => ({
+        ...all,
+        [b.playlistId]: {
+          url: b.sourceUrl!,
+          lastImportAt: new Date().toISOString(),
+          user: user(req),
+          // Picking every category is remembered as "all", so categories added to the source later are included too.
+          ...(b.groups && knownGroups.some((g) => !b.groups!.includes(g)) ? { groups: [...new Set(b.groups)] } : {}),
+          knownGroups,
+        },
+      }));
     }
     res.json(result);
   });
 
   return r;
+}
+
+function countBy<T>(items: T[], key: (item: T) => string) {
+  const out: Record<string, number> = {};
+  for (const i of items) out[key(i)] = (out[key(i)] ?? 0) + 1;
+  return out;
 }

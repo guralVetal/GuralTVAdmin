@@ -18,7 +18,7 @@ Repository analysis and design decisions: [`docs/IMPLEMENTATION_PLAN.md`](docs/I
 | Dashboard | Counts from the real catalog, stream health, sync state, recent changes, quick actions |
 | TV channels / Radio stations | CRUD, details, test stream, duplicate, enable/disable, copy to another playlist, reorder, bulk actions. Entries go on the TV or radio page using a port of the app's `ContentClassifier` |
 | Categories | `group-title` values: create, rename (rewrites every entry), change type (empty only), reorder, assign/move channels, delete with reassignment |
-| Playlists | Read from `manifest.json`: overview, enable/disable, create, edit metadata, import M3U from a file or a link (download → review → merge or confirmed replace; the link is remembered for one-click *Update from link*), export, validate |
+| Playlists | Read from `manifest.json`: overview, enable/disable, create, edit metadata, import M3U from a file or a link (download → pick categories → review → merge, replace selected categories or replace everything; the link and chosen categories are remembered for one-click *Update from link*), export, validate |
 | Watch / listen | Play TV channels (with sound) and radio stations in the browser: directly, or through the server when direct playback is impossible |
 | Stream monitoring | Background checks with a worker pool, per-host spacing, retries, timeouts, a schedule, SSRF protection |
 | Publishing & versions | Validate, preview (entry diff + file diff), publish as one Git commit, conflict detection and reconciliation, discard |
@@ -222,6 +222,17 @@ The admin server downloads the link, not the browser. It uses the same protectio
 A link that returns a web page instead of an M3U is rejected. The downloaded entries go through the usual review step, and nothing changes until you confirm.
 
 The link is stored only in the admin. It is not added to `manifest.json`, and the Android app does not see it.
+
+### Choosing categories
+
+After the download (from a link or a file) the wizard lists the categories of the source with their counts: entries, new ones to add, duplicates and invalid ones. Only the ticked categories go on to the review step. Entries without `group-title`/`#EXTGRP` form their own *(no category)* group.
+
+Three import modes:
+- **Merge** appends the selected entries and skips duplicates.
+- **Replace selected categories** first removes the playlist's current entries in those categories, then imports. Other categories stay as they are. With *Assign category* set, that category is the one replaced. Requires ticking the confirmation.
+- **Replace everything** removes every current entry. Requires ticking the confirmation.
+
+For a link, the chosen categories are remembered with it, so *Update from link* pre-selects them. Ticking every category is remembered as "all", so categories that appear in the source later are included too. Categories new since the last import are marked *new*, and remembered ones that vanished from the source are listed in a warning.
 
 ## In-browser player
 
