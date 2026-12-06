@@ -1,7 +1,18 @@
+# dependencies and build output
 node_modules/
 dist/
-data/
-.env
-secrets/
-*.log
 coverage/
+*.tsbuildinfo
+
+# runtime data and secrets
+data/
+secrets/
+.env
+.env.*
+!.env.example
+
+# logs, editors, OS
+*.log
+.vscode/
+.idea/
+.DS_Store
