@@ -1,0 +1,156 @@
+import { useQueryClient } from '@tanstack/react-query';
+import { Alert, Button, Card, Col, Input, Progress, Row, Select, Space, Table, Tag, Tooltip, Typography } from 'antd';
+import { Activity, ExternalLink, RotateCcw, Settings2, Square } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { PageHeader } from '../../components/PageHeader';
+import { StatCard } from '../../components/StatCard';
+import { STATUS_OPTIONS, StatusTag } from '../../components/StatusTag';
+import { useAction, useCategories, useMonitoringJob, useMonitoringResults, usePlaylists } from '../../hooks/queries';
+import { api } from '../../services/api';
+import type { Entry } from '../../types';
+import { fmtAgo, fmtDate, truncate } from '../../utils/format';
+
+export function MonitoringPage() {
+  const nav = useNavigate();
+  const qc = useQueryClient();
+  const [sp, setSp] = useSearchParams();
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(50);
+  const [search, setSearch] = useState('');
+  const [selected, setSelected] = useState<string[]>([]);
+  const status = sp.get('status') ?? undefined;
+  const type = sp.get('type') ?? undefined;
+  const category = sp.get('category') ?? undefined;
+  const playlistId = sp.get('playlist') ?? undefined;
+  const { data: jobData } = useMonitoringJob();
+  const job = jobData?.job;
+  const running = job?.status === 'running';
+  const { data, isFetching } = useMonitoringResults({ page, pageSize, status, type, category, playlistId, search: search || undefined }, running);
+  const { data: cats } = useCategories(type as 'TV' | 'RADIO' | undefined);
+  const { data: playlists } = usePlaylists();
+
+  useEffect(() => setPage(1), [status, type, category, playlistId, search]);
+  useEffect(() => {
+    if (job && job.status !== 'running') void qc.invalidateQueries({ queryKey: ['monitoring', 'results'] });
+  }, [job?.status, qc, job]);
+
+  const setFilter = (k: string, v?: string) => {
+    const next = new URLSearchParams(sp);
+    if (v) next.set(k, v);
+    else next.delete(k);
+    setSp(next, { replace: true });
+  };
+
+  const checkAll = useAction(() => api.post('/monitoring/check-all', type ? { type } : {}), 'Check of all streams started');
+  const retry = useAction(() => api.post('/monitoring/retry-failed'), 'Retrying failed streams');
+  const checkSelected = useAction(() => api.post('/monitoring/check-selected', { ids: selected }), 'Checking selected streams');
+  const cancel = useAction(() => api.post('/monitoring/cancel'), 'Cancelling…');
+  const checkOne = useAction((uid: string) => api.post(`/monitoring/check/${uid}`).then((r) => r.data as { status: string; httpCode: number | null }), (r) => `Result: ${r.status}${r.httpCode ? ` (HTTP ${r.httpCode})` : ''}`);
+  const s = data?.stats;
+
+  return (
+    <>
+      <PageHeader
+        icon={<Activity size={20} />}
+        title="Stream Monitoring"
+        subtitle="Technical availability checks of TV and radio stream URLs"
+        extra={
+          <Space wrap>
+            <Button icon={<Settings2 size={15} />} onClick={() => nav('/settings')}>Schedule</Button>
+            <Button icon={<RotateCcw size={15} />} disabled={running} loading={retry.isPending} onClick={() => retry.mutate(undefined)}>Retry failed</Button>
+            {running ? (
+              <Button danger icon={<Square size={14} />} onClick={() => cancel.mutate(undefined)}>Stop</Button>
+            ) : (
+              <Button type="primary" icon={<Activity size={15} />} loading={checkAll.isPending} onClick={() => checkAll.mutate(undefined)}>Check all{type ? ` ${type}` : ''}</Button>
+            )}
+          </Space>
+        }
+      />
+
+      <Row gutter={[12, 12]} style={{ marginBottom: 16 }}>
+        {(['online', 'offline', 'timeout', 'error', 'unknown'] as const).map((k) => (
+          <Col xs={12} sm={8} lg={4} key={k} flex="1">
+            <StatCard
+              label={k === 'unknown' ? 'Not checked' : k[0].toUpperCase() + k.slice(1)}
+              value={s?.[k] ?? '—'}
+              icon={<StatusTag status={k} />}
+              accent={k === 'online' ? 'green' : k === 'offline' ? 'red' : k === 'unknown' ? 'slate' : 'amber'}
+              onClick={() => setFilter('status', status === k ? undefined : k)}
+            />
+          </Col>
+        ))}
+      </Row>
+
+      {running && job && (
+        <Alert
+          className="page-alert"
+          type="info"
+          message={`Checking ${job.total} streams in the background (${job.kind})`}
+          description={<Progress percent={Math.round((job.done / Math.max(1, job.total)) * 100)} status="active" format={() => `${job.done}/${job.total}`} />}
+        />
+      )}
+      {!running && job && (
+        <Typography.Paragraph type="secondary" className="small">
+          Last job: {job.kind}, {job.status} {fmtAgo(job.finishedAt)} — {job.counts.online ?? 0} online, {(job.counts.offline ?? 0) + (job.counts.timeout ?? 0) + (job.counts.error ?? 0)} with problems.
+          {jobData?.settings.enabled ? ` Automatic checks every ${jobData.settings.intervalMinutes} min.` : ' Automatic checks are off.'}
+        </Typography.Paragraph>
+      )}
+
+      <Card size="small">
+        <div className="toolbar">
+          <Input.Search allowClear placeholder="Search" style={{ width: 220 }} onSearch={setSearch} />
+          <Select allowClear placeholder="Type" style={{ width: 110 }} value={type} onChange={(v) => setFilter('type', v)} options={[{ value: 'TV', label: 'TV' }, { value: 'RADIO', label: 'Radio' }]} />
+          <Select allowClear placeholder="Status" style={{ width: 130 }} value={status} onChange={(v) => setFilter('status', v)} options={STATUS_OPTIONS} />
+          <Select allowClear showSearch placeholder="Category" style={{ width: 180 }} value={category} onChange={(v) => setFilter('category', v)} options={(cats?.items ?? []).map((c) => ({ value: c.name, label: `${c.name}${type ? '' : ` (${c.type})`}` }))} />
+          <Select allowClear placeholder="Playlist" style={{ width: 170 }} value={playlistId} onChange={(v) => setFilter('playlist', v)} options={(playlists ?? []).map((p) => ({ value: p.id, label: p.name }))} />
+          {selected.length > 0 && <Button icon={<Activity size={14} />} disabled={running} onClick={() => { checkSelected.mutate(undefined); setSelected([]); }}>Check {selected.length} selected</Button>}
+        </div>
+        <Table<Entry>
+          rowKey="uid"
+          size="small"
+          loading={isFetching && !data}
+          dataSource={data?.items}
+          scroll={{ x: 1100 }}
+          rowSelection={{ selectedRowKeys: selected, onChange: (k) => setSelected(k as string[]), preserveSelectedRowKeys: true }}
+          pagination={{ current: page, pageSize, total: data?.total, showSizeChanger: true, onChange: (p, sz) => { setPage(p); setPageSize(sz); }, showTotal: (t) => `${t} streams` }}
+          columns={[
+            { title: 'Channel', render: (_, e) => <a onClick={() => nav(`/${e.type === 'RADIO' ? 'radio' : 'channels'}?open=${e.uid}`)}>{e.name}</a> },
+            {
+              title: 'Stream URL',
+              dataIndex: 'url',
+              render: (v: string) => (
+                <Space size={4}>
+                  <Tooltip title={v}><span className="mono small">{truncate(v.replace(/^https?:\/\//, ''), 44)}</span></Tooltip>
+                  <a href={v} target="_blank" rel="noreferrer noopener"><ExternalLink size={12} /></a>
+                </Space>
+              ),
+            },
+            { title: 'Type', dataIndex: 'type', width: 74, render: (t) => <Tag bordered={false}>{t}</Tag> },
+            { title: 'Status', width: 110, render: (_, e) => <StatusTag status={e.monitoring.status} tip={e.monitoring.error} /> },
+            { title: 'HTTP', width: 64, render: (_, e) => e.monitoring.httpCode ?? <span className="muted">—</span> },
+            {
+              title: 'Response',
+              width: 96,
+              render: (_, e) => (e.monitoring.responseTimeMs != null ? <span className={e.monitoring.responseTimeMs > 3000 ? 'warn-text' : ''}>{e.monitoring.responseTimeMs} ms</span> : <span className="muted">—</span>),
+            },
+            { title: 'Last checked', width: 140, render: (_, e) => <Tooltip title={fmtDate(e.monitoring.checkedAt)}><span className="small">{fmtAgo(e.monitoring.checkedAt)}</span></Tooltip> },
+            { title: 'Last success', width: 140, render: (_, e) => <Tooltip title={fmtDate(e.monitoring.lastOnlineAt)}><span className="small">{fmtAgo(e.monitoring.lastOnlineAt)}</span></Tooltip> },
+            {
+              title: '',
+              width: 60,
+              render: (_, e) => (
+                <Tooltip title="Check now">
+                  <Button type="text" size="small" icon={<Activity size={14} />} loading={checkOne.isPending && checkOne.variables === e.uid} onClick={() => checkOne.mutate(e.uid)} />
+                </Tooltip>
+              ),
+            },
+          ]}
+        />
+        <Typography.Paragraph type="secondary" className="small" style={{ marginTop: 12 }}>
+          HEAD is tried first; when a server does not support it, a GET for the first few kilobytes is used. A failed HEAD alone never marks a stream offline. Results describe reachability from this server only — they do not guarantee playback on every Android device. Disabled entries and disabled playlists are not checked.
+        </Typography.Paragraph>
+      </Card>
+    </>
+  );
+}

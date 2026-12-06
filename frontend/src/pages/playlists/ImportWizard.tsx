@@ -1,0 +1,205 @@
+import { Alert, Button, Checkbox, Form, Input, Modal, Radio, Result, Select, Space, Steps, Table, Tag, Tooltip, Typography, Upload } from 'antd';
+import { FileUp } from 'lucide-react';
+import { useState } from 'react';
+import { useAction, usePlaylists } from '../../hooks/queries';
+import { api, errorMessage } from '../../services/api';
+import type { ImportPreview, ImportPreviewEntry } from '../../types';
+
+const MAX_SIZE = 20 * 1024 * 1024;
+
+export function ImportWizard({ open, playlistId: initialPlaylist, onClose }: { open: boolean; playlistId?: string; onClose: () => void }) {
+  const { data: playlists } = usePlaylists();
+  const [step, setStep] = useState(0);
+  const [playlistId, setPlaylistId] = useState<string | undefined>(initialPlaylist);
+  const [file, setFile] = useState<{ name: string; content: string } | null>(null);
+  const [preview, setPreview] = useState<ImportPreview | null>(null);
+  const [selected, setSelected] = useState<number[]>([]);
+  const [mode, setMode] = useState<'merge' | 'replace'>('merge');
+  const [confirmReplace, setConfirmReplace] = useState(false);
+  const [group, setGroup] = useState('');
+  const [parseError, setParseError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [result, setResult] = useState<{ added: number; skipped: number; removed: number } | null>(null);
+
+  const apply = useAction(
+    () =>
+      api
+        .post('/playlists/import', { playlistId, content: file!.content, filename: file!.name, mode, selected, confirmReplace: mode === 'replace' ? confirmReplace : undefined, group: group || undefined })
+        .then((r) => r.data as { added: number; skipped: number; removed: number }),
+  );
+
+  const reset = () => {
+    setStep(0);
+    setFile(null);
+    setPreview(null);
+    setSelected([]);
+    setMode('merge');
+    setConfirmReplace(false);
+    setGroup('');
+    setResult(null);
+    setParseError(null);
+  };
+
+  const close = () => {
+    reset();
+    onClose();
+  };
+
+  const analyse = async () => {
+    setLoading(true);
+    setParseError(null);
+    try {
+      const { data } = await api.post<ImportPreview>('/playlists/import/preview', { playlistId, content: file!.content, filename: file!.name });
+      setPreview(data);
+      setSelected(data.entries.filter((e) => e.valid && !e.duplicateOf && e.duplicateInFile === null).map((e) => e.index));
+      setStep(1);
+    } catch (e) {
+      setParseError(errorMessage(e));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const confirm = async () => {
+    const r = await apply.mutateAsync(undefined);
+    setResult(r);
+    setStep(3);
+  };
+
+  const columns = [
+    { title: '#', dataIndex: 'index', width: 50, render: (i: number) => i + 1 },
+    { title: 'Name', dataIndex: 'name', render: (v: string, e: ImportPreviewEntry) => <span className={e.disabled ? 'disabled-name' : ''}>{v}</span> },
+    { title: 'Type', dataIndex: 'type', width: 70, render: (t: string) => <Tag bordered={false}>{t}</Tag> },
+    { title: 'Category', dataIndex: 'group', width: 140, render: (g: string | null) => g ?? <span className="muted">—</span> },
+    { title: 'URL', dataIndex: 'url', ellipsis: true, render: (u: string) => <span className="mono small">{u}</span> },
+    {
+      title: 'Checks',
+      width: 170,
+      render: (_: unknown, e: ImportPreviewEntry) => (
+        <Space size={4} wrap>
+          {!e.valid && <Tag color="error">invalid</Tag>}
+          {e.duplicateOf && <Tooltip title={`Already in playlist as "${e.duplicateOf.name}" (${e.duplicateOf.reason})`}><Tag color="warning">duplicate</Tag></Tooltip>}
+          {e.duplicateInFile !== null && <Tooltip title={`Same as row ${e.duplicateInFile + 1}`}><Tag color="warning">repeated</Tag></Tooltip>}
+          {e.issues.filter((i) => !i.startsWith('URL')).map((i) => <Tag key={i}>{i}</Tag>)}
+          {e.valid && !e.duplicateOf && e.duplicateInFile === null && !e.issues.length && <Tag color="success">ok</Tag>}
+        </Space>
+      ),
+    },
+  ];
+
+  return (
+    <Modal open={open} onCancel={close} title="Import M3U / M3U8" width={980} footer={null} destroyOnHidden>
+      <Steps size="small" current={step} style={{ marginBottom: 20 }} items={[{ title: 'Select file' }, { title: 'Review entries' }, { title: 'Confirm' }, { title: 'Done' }]} />
+
+      {step === 0 && (
+        <Form layout="vertical">
+          <Form.Item label="Target playlist" required>
+            <Select value={playlistId} onChange={setPlaylistId} placeholder="Choose playlist" options={(playlists ?? []).map((p) => ({ value: p.id, label: `${p.name} (${p.type}, ${p.entries} entries)` }))} />
+          </Form.Item>
+          <Form.Item label="M3U file" required>
+            <Upload.Dragger
+              accept=".m3u,.m3u8,audio/x-mpegurl,application/vnd.apple.mpegurl,text/plain"
+              maxCount={1}
+              showUploadList={false}
+              beforeUpload={(f) => {
+                if (f.size > MAX_SIZE) {
+                  setParseError('File is larger than 20 MB');
+                  return Upload.LIST_IGNORE;
+                }
+                void f.text().then((content) => setFile({ name: f.name, content }));
+                return false;
+              }}
+            >
+              <p><FileUp size={28} /></p>
+              <p>{file ? <b>{file.name}</b> : 'Click or drop an .m3u / .m3u8 file'}</p>
+              <p className="muted small">The file is parsed on the server; nothing is changed until you confirm.</p>
+            </Upload.Dragger>
+          </Form.Item>
+          {parseError && <Alert type="error" showIcon message={parseError} style={{ marginBottom: 12 }} />}
+          <Space style={{ justifyContent: 'flex-end', width: '100%' }}>
+            <Button onClick={close}>Cancel</Button>
+            <Button type="primary" disabled={!file || !playlistId} loading={loading} onClick={() => void analyse()}>Parse file</Button>
+          </Space>
+        </Form>
+      )}
+
+      {step === 1 && preview && (
+        <>
+          <Space wrap style={{ marginBottom: 12 }}>
+            <Tag>{preview.summary.total} entries</Tag>
+            <Tag color="success">{preview.summary.valid} valid</Tag>
+            <Tag color="warning">{preview.summary.duplicates} duplicates</Tag>
+            <Tag color={preview.summary.errors ? 'error' : 'default'}>{preview.summary.errors} parse errors</Tag>
+            {!preview.hasHeader && <Tag color="warning">no #EXTM3U header</Tag>}
+          </Space>
+          {preview.parseErrors.length > 0 && (
+            <Alert
+              type="warning"
+              showIcon
+              style={{ marginBottom: 12 }}
+              message={`${preview.parseErrors.length} line(s) could not be imported`}
+              description={<ul className="issue-list">{preview.parseErrors.slice(0, 8).map((e) => <li key={e.line}>Line {e.line}: {e.message} — <code>{e.text.slice(0, 80)}</code></li>)}</ul>}
+            />
+          )}
+          <Table
+            rowKey="index"
+            size="small"
+            dataSource={preview.entries}
+            columns={columns}
+            scroll={{ y: 380 }}
+            pagination={false}
+            rowSelection={{ selectedRowKeys: selected, onChange: (k) => setSelected(k as number[]), getCheckboxProps: (e) => ({ disabled: !e.valid }) }}
+          />
+          <Space style={{ justifyContent: 'space-between', width: '100%', marginTop: 12 }}>
+            <Button onClick={() => setStep(0)}>Back</Button>
+            <Space>
+              <span className="muted small">{selected.length} selected</span>
+              <Button type="primary" disabled={!selected.length} onClick={() => setStep(2)}>Continue</Button>
+            </Space>
+          </Space>
+        </>
+      )}
+
+      {step === 2 && preview && (
+        <Form layout="vertical">
+          <Form.Item label="Import mode">
+            <Radio.Group value={mode} onChange={(e) => setMode(e.target.value)}>
+              <Space direction="vertical">
+                <Radio value="merge">Merge — append {selected.length} entries to “{preview.playlist.name}” (duplicates are skipped)</Radio>
+                <Radio value="replace">Replace — remove the {preview.summary.currentEntries} current entries and keep only the imported ones</Radio>
+              </Space>
+            </Radio.Group>
+          </Form.Item>
+          {mode === 'replace' && (
+            <Alert
+              type="warning"
+              showIcon
+              style={{ marginBottom: 12 }}
+              message="Replacing removes the existing channels of this playlist from the working copy"
+              description={<Checkbox checked={confirmReplace} onChange={(e) => setConfirmReplace(e.target.checked)}>I understand and want to replace the playlist content</Checkbox>}
+            />
+          )}
+          <Form.Item label="Assign category (optional)" help="Overrides group-title for all imported entries">
+            <Input value={group} onChange={(e) => setGroup(e.target.value)} placeholder="Keep categories from the file" />
+          </Form.Item>
+          <Typography.Paragraph type="secondary">Changes go to the working copy. Publish them from “Publishing & Versions”.</Typography.Paragraph>
+          <Space style={{ justifyContent: 'space-between', width: '100%' }}>
+            <Button onClick={() => setStep(1)}>Back</Button>
+            <Button type="primary" danger={mode === 'replace'} disabled={mode === 'replace' && !confirmReplace} loading={apply.isPending} onClick={() => void confirm()}>
+              {mode === 'replace' ? 'Replace playlist content' : `Import ${selected.length} entries`}
+            </Button>
+          </Space>
+        </Form>
+      )}
+
+      {step === 3 && result && (
+        <Result
+          status="success"
+          title="Import applied to the working copy"
+          subTitle={`${result.added} added, ${result.skipped} skipped as duplicates${result.removed ? `, ${result.removed} removed` : ''}.`}
+          extra={<Button type="primary" onClick={close}>Close</Button>}
+        />
+      )}
+    </Modal>
+  );
+}

@@ -1,0 +1,54 @@
+services:
+  backend:
+    build: { context: ., dockerfile: backend/Dockerfile }
+    image: guraltv-admin-backend
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      NODE_ENV: production
+      DATA_DIR: /data
+      PORT: "4000"
+      TRUST_PROXY: "uniquelocal"
+      GITHUB_TOKEN_FILE: /run/secrets/github_token
+      ADMIN_PASSWORD_HASH_FILE: /run/secrets/admin_password_hash
+    secrets: [github_token, admin_password_hash]
+    volumes:
+      - admin-data:/data
+    expose: ["4000"]
+    logging: &logging
+      driver: json-file
+      options: { max-size: "10m", max-file: "5" }
+
+  frontend:
+    build: { context: ., dockerfile: frontend/Dockerfile }
+    image: guraltv-admin-frontend
+    restart: unless-stopped
+    expose: ["8080"]
+    logging: *logging
+
+  proxy:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    depends_on:
+      backend: { condition: service_healthy }
+      frontend: { condition: service_healthy }
+    ports:
+      - "${HTTP_BIND:-127.0.0.1}:${HTTP_PORT:-8080}:80"
+    volumes:
+      - ./docker/proxy.nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./docker/proxy_params_gtv:/etc/nginx/proxy_params_gtv:ro
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    logging: *logging
+
+volumes:
+  admin-data:
+
+secrets:
+  github_token:
+    file: ./secrets/github_token
+  admin_password_hash:
+    file: ./secrets/admin_password_hash

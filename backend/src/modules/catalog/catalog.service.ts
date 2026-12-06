@@ -1,0 +1,733 @@
+import { randomUUID } from 'node:crypto';
+import { classify, stableKey, type ContentType } from '../../lib/classify.js';
+import { AppError, badRequest, conflict, notFound } from '../../lib/errors.js';
+import { logger } from '../../lib/logger.js';
+import { generateM3u, parseM3u, touch, type M3uEntry } from '../../lib/m3u.js';
+import {
+  applyVersioning,
+  parseManifest,
+  pathFromUrl,
+  serializeManifest,
+  type Manifest,
+  type ManifestPlaylist,
+} from '../../lib/manifest.js';
+import { JsonStore, Mutex } from '../../lib/store.js';
+import type { CatalogRepoClient, CommitInfo } from '../github/client.js';
+import type { AuditLog } from '../history/audit.js';
+import {
+  applyFields,
+  assignUids,
+  entryFingerprint,
+  orderedAttributes,
+  playlistType,
+  toView,
+  type CatalogEntry,
+  type CatalogState,
+  type EntryFields,
+  type EntryView,
+  type PlaylistDoc,
+} from './model.js';
+
+export interface OutputFile {
+  playlistId: string;
+  path: string;
+  text: string;
+  baseText: string | null;
+  changed: boolean;
+}
+
+export interface CatalogOutput {
+  files: OutputFile[];
+  manifest: Manifest;
+  manifestText: string;
+  manifestChanged: boolean;
+  changedPlaylists: string[];
+  changed: boolean;
+}
+
+export interface EntryFilter {
+  type?: ContentType;
+  playlistId?: string;
+  group?: string;
+  search?: string;
+  disabled?: boolean;
+}
+
+export interface RebaseReport {
+  previousBase: string;
+  newBase: string;
+  remoteChangedFiles: string[];
+  keptLocal: string[];
+  tookRemote: string[];
+  merged: string[];
+  conflicts: { playlistId: string; uid: string; name: string; resolution: string }[];
+}
+
+const notLoaded = () =>
+  new AppError(503, 'CATALOG_NOT_LOADED', 'The catalog has not been loaded from GitHub yet. Check the GitHub settings and refresh.');
+
+export class CatalogService {
+  private store: JsonStore<CatalogState | null>;
+  private mutex = new Mutex();
+  private headCache: { info: CommitInfo; at: number } | null = null;
+  private lastLoadError: string | null = null;
+
+  constructor(
+    dataDir: string,
+    private readonly client: CatalogRepoClient,
+    private readonly audit: AuditLog,
+    readonly rawPrefix: string,
+  ) {
+    this.store = new JsonStore<CatalogState | null>(dataDir, 'catalog.json', () => null);
+    const s = this.store.get();
+    if (s && s.rawPrefix !== rawPrefix) {
+      logger.warn('catalog configuration changed; reloading the catalog from GitHub', { previous: s.rawPrefix, current: rawPrefix });
+      this.store.set(null);
+    }
+  }
+
+  // ---------------------------------------------------------------- state & loading
+
+  get loaded(): boolean {
+    return this.store.get() !== null;
+  }
+
+  get loadError(): string | null {
+    return this.lastLoadError;
+  }
+
+  state(): CatalogState {
+    const s = this.store.get();
+    if (!s) throw notLoaded();
+    return s;
+  }
+
+  private save(s: CatalogState) {
+    this.store.set({ ...s, rawPrefix: this.rawPrefix });
+  }
+
+  /** Loads the catalog at the branch head if nothing is loaded yet. */
+  async ensureLoaded(): Promise<void> {
+    if (this.loaded) return;
+    await this.mutex.run(async () => {
+      if (this.loaded) return;
+      try {
+        const head = await this.client.getHead();
+        this.save(await this.snapshot(head));
+        this.lastLoadError = null;
+        logger.info('catalog loaded', { sha: head.sha });
+      } catch (e) {
+        this.lastLoadError = (e as Error).message;
+        throw e;
+      }
+    });
+  }
+
+  async remoteHead(maxAgeMs = 60_000): Promise<CommitInfo> {
+    if (this.headCache && Date.now() - this.headCache.at < maxAgeMs) return this.headCache.info;
+    const info = await this.client.getHead();
+    this.headCache = { info, at: Date.now() };
+    return info;
+  }
+
+  private async readRemote(sha: string, previous?: CatalogState) {
+    const { 'manifest.json': manifestText } = await this.client.readFiles(sha, ['manifest.json']);
+    if (manifestText == null) throw new AppError(502, 'MANIFEST_MISSING', 'manifest.json not found in the catalog repository');
+    const manifest = parseManifest(manifestText);
+    const paths = manifest.playlists.map((p) => pathFromUrl(p.url, this.rawPrefix));
+    const texts = await this.client.readFiles(sha, paths);
+    const baseTexts: Record<string, string | null> = {};
+    const docs: Record<string, PlaylistDoc> = {};
+    manifest.playlists.forEach((p, i) => {
+      const text = texts[paths[i]] ?? null;
+      baseTexts[p.id] = text;
+      const parsed = parseM3u(text ?? '');
+      docs[p.id] = assignUids(parsed, p.id, playlistType(p), previous?.docs[p.id]?.entries ?? []);
+    });
+    return { manifest, manifestText, baseTexts, docs };
+  }
+
+  private async snapshot(head: CommitInfo, previous?: CatalogState): Promise<CatalogState> {
+    const r = await this.readRemote(head.sha, previous);
+    return {
+      schema: 1,
+      baseSha: head.sha,
+      baseDate: head.date,
+      loadedAt: new Date().toISOString(),
+      baseManifest: r.manifest,
+      baseManifestText: r.manifestText,
+      baseTexts: r.baseTexts,
+      baseDocs: r.docs,
+      manifest: structuredClone(r.manifest),
+      docs: structuredClone(r.docs),
+    };
+  }
+
+  /**
+   * Fetches the latest repository state. Without local changes the draft simply follows the
+   * remote. With local changes they are re-applied on top of the new remote state.
+   */
+  async refresh(user: string): Promise<{ changed: boolean; report?: RebaseReport }> {
+    return this.mutex.run(async () => {
+      const head = await this.client.getHead();
+      this.headCache = { info: head, at: Date.now() };
+      const current = this.store.get();
+      if (!current) {
+        this.save(await this.snapshot(head));
+        this.lastLoadError = null;
+        return { changed: true };
+      }
+      if (current.baseSha === head.sha) return { changed: false };
+      if (!this.buildOutput(current).changed) {
+        this.save(await this.snapshot(head, current));
+        this.audit.record({ user, action: 'catalog.refreshed', targetType: 'catalog', status: 'info', message: `Now at ${head.sha.slice(0, 7)}` });
+        return { changed: true };
+      }
+      const report = await this.rebase(current, head);
+      this.audit.record({
+        user,
+        action: 'catalog.rebased',
+        targetType: 'catalog',
+        status: 'info',
+        message: `Local changes re-applied on ${head.sha.slice(0, 7)}; ${report.conflicts.length} conflict(s)`,
+        after: report,
+      });
+      return { changed: true, report };
+    });
+  }
+
+  private async rebase(current: CatalogState, head: CommitInfo): Promise<RebaseReport> {
+    const remoteChangedFiles = await this.client.changedFiles(current.baseSha, head.sha);
+    const remote = await this.readRemote(head.sha, current);
+    const report: RebaseReport = {
+      previousBase: current.baseSha,
+      newBase: head.sha,
+      remoteChangedFiles,
+      keptLocal: [],
+      tookRemote: [],
+      merged: [],
+      conflicts: [],
+    };
+    const localOut = this.buildOutput(current);
+
+    // Manifest: remote state + local metadata edits + local new playlists.
+    const manifest = structuredClone(remote.manifest);
+    for (const draftP of current.manifest.playlists) {
+      const baseP = current.baseManifest.playlists.find((p) => p.id === draftP.id);
+      const remoteP = manifest.playlists.find((p) => p.id === draftP.id);
+      if (!baseP) {
+        if (!remoteP) manifest.playlists.push(structuredClone(draftP));
+        continue;
+      }
+      if (!remoteP) continue;
+      for (const key of ['name', 'description', 'enabled', 'type', 'epgUrl'] as const) {
+        if (JSON.stringify(draftP[key]) !== JSON.stringify(baseP[key])) (remoteP as Record<string, unknown>)[key] = draftP[key];
+      }
+    }
+
+    const docs: Record<string, PlaylistDoc> = {};
+    for (const p of manifest.playlists) {
+      const id = p.id;
+      const baseText = current.baseTexts[id];
+      const remoteText = remote.baseTexts[id] ?? null;
+      const localChanged = localOut.files.find((f) => f.playlistId === id)?.changed ?? false;
+      const remoteDoc = remote.docs[id];
+      const draftDoc = current.docs[id];
+      if (!draftDoc) {
+        docs[id] = remoteDoc;
+        continue;
+      }
+      if (!localChanged) {
+        docs[id] = remoteDoc ?? draftDoc;
+        if (remoteText !== baseText) report.tookRemote.push(id);
+        continue;
+      }
+      if (remoteText === baseText || !remoteDoc) {
+        docs[id] = draftDoc;
+        report.keptLocal.push(id);
+        continue;
+      }
+      docs[id] = this.mergeDoc(id, current.baseDocs[id], draftDoc, remoteDoc, report);
+      report.merged.push(id);
+    }
+
+    this.save({
+      schema: 1,
+      baseSha: head.sha,
+      baseDate: head.date,
+      loadedAt: new Date().toISOString(),
+      baseManifest: remote.manifest,
+      baseManifestText: remote.manifestText,
+      baseTexts: remote.baseTexts,
+      baseDocs: remote.docs,
+      manifest,
+      docs,
+    });
+    return report;
+  }
+
+  /** Three-way merge of one playlist: local entry edits are replayed onto the remote entries. */
+  private mergeDoc(id: string, base: PlaylistDoc | undefined, local: PlaylistDoc, remote: PlaylistDoc, report: RebaseReport): PlaylistDoc {
+    const baseBy = new Map((base?.entries ?? []).map((e) => [e.uid, e]));
+    const localBy = new Map(local.entries.map((e) => [e.uid, e]));
+    const result = remote.entries.map((e) => ({ ...e }));
+    const idx = (uid: string) => result.findIndex((e) => e.uid === uid);
+
+    for (const [uid, b] of baseBy) {
+      const l = localBy.get(uid);
+      const ri = idx(uid);
+      const r = ri >= 0 ? result[ri] : undefined;
+      if (!l) {
+        if (r) {
+          if (entryFingerprint(r) !== entryFingerprint(b)) {
+            report.conflicts.push({ playlistId: id, uid, name: b.name, resolution: 'Deleted locally, changed remotely: removed' });
+          }
+          result.splice(ri, 1);
+        }
+        continue;
+      }
+      if (entryFingerprint(l) === entryFingerprint(b)) continue;
+      if (!r) {
+        report.conflicts.push({ playlistId: id, uid, name: l.name, resolution: 'Edited locally, deleted remotely: re-added' });
+        result.push(l);
+        continue;
+      }
+      if (entryFingerprint(r) !== entryFingerprint(b) && entryFingerprint(r) !== entryFingerprint(l)) {
+        report.conflicts.push({ playlistId: id, uid, name: l.name, resolution: 'Edited on both sides: local version kept' });
+      }
+      result[ri] = l;
+    }
+    // Local additions, placed after their local predecessor when it still exists.
+    local.entries.forEach((e, i) => {
+      if (baseBy.has(e.uid) || idx(e.uid) >= 0) return;
+      const prevUid = i > 0 ? local.entries[i - 1].uid : null;
+      const at = prevUid ? idx(prevUid) : -1;
+      if (at >= 0) result.splice(at + 1, 0, e);
+      else if (i === 0) result.unshift(e);
+      else result.push(e);
+    });
+    return { ...remote, entries: result };
+  }
+
+  // ---------------------------------------------------------------- output
+
+  buildOutput(s: CatalogState = this.state()): CatalogOutput {
+    const files: OutputFile[] = s.manifest.playlists.map((p) => {
+      const path = pathFromUrl(p.url, this.rawPrefix);
+      const baseText = s.baseTexts[p.id] ?? null;
+      const doc = s.docs[p.id] ?? { header: '#EXTM3U', preamble: [], trailer: [], entries: [] };
+      const baseDoc = s.baseDocs[p.id];
+      const same = baseText !== null && baseDoc && JSON.stringify(baseDoc) === JSON.stringify(doc);
+      const text = same ? baseText : generateM3u(doc);
+      return { playlistId: p.id, path, text, baseText, changed: text !== baseText };
+    });
+    const v = applyVersioning(
+      s.baseManifest,
+      s.manifest,
+      files.map((f) => ({ id: f.playlistId, content: f.text })),
+    );
+    return {
+      files,
+      manifest: v.manifest,
+      manifestText: v.changed ? serializeManifest(v.manifest) : s.baseManifestText,
+      manifestChanged: v.changed,
+      changedPlaylists: v.changedPlaylists,
+      changed: v.changed || files.some((f) => f.changed),
+    };
+  }
+
+  /** Makes the published result the new base, keeping admin ids. */
+  applyPublished(commit: CommitInfo, out: CatalogOutput) {
+    const s = this.state();
+    const baseTexts: Record<string, string | null> = {};
+    for (const f of out.files) baseTexts[f.playlistId] = f.text;
+    this.save({
+      ...s,
+      baseSha: commit.sha,
+      baseDate: commit.date,
+      baseManifest: structuredClone(out.manifest),
+      baseManifestText: out.manifestText,
+      baseTexts,
+      baseDocs: structuredClone(s.docs),
+      manifest: structuredClone(out.manifest),
+    });
+    this.headCache = { info: commit, at: Date.now() };
+  }
+
+  discard(user: string) {
+    const s = this.state();
+    this.save({ ...s, manifest: structuredClone(s.baseManifest), docs: structuredClone(s.baseDocs) });
+    this.audit.record({ user, action: 'catalog.discarded', targetType: 'catalog', status: 'info', message: 'Unpublished changes discarded' });
+    this.audit.resolvePending('discarded');
+  }
+
+  // ---------------------------------------------------------------- reading
+
+  playlistMeta(id: string): ManifestPlaylist {
+    const p = this.state().manifest.playlists.find((x) => x.id === id);
+    if (!p) throw notFound(`Playlist '${id}' not found`);
+    return p;
+  }
+
+  allEntries(filter: EntryFilter = {}): EntryView[] {
+    const s = this.state();
+    const out: EntryView[] = [];
+    const q = filter.search?.trim().toLowerCase();
+    for (const p of s.manifest.playlists) {
+      if (filter.playlistId && p.id !== filter.playlistId) continue;
+      const doc = s.docs[p.id];
+      if (!doc) continue;
+      const baseBy = new Map((s.baseDocs[p.id]?.entries ?? []).map((e) => [e.uid, e]));
+      doc.entries.forEach((e, i) => {
+        const v = toView(e, i, p, baseBy);
+        if (filter.type && v.type !== filter.type) return;
+        if (filter.group !== undefined && (v.group ?? '') !== filter.group) return;
+        if (filter.disabled !== undefined && v.disabled !== filter.disabled) return;
+        if (q && ![v.name, v.tvgId, v.tvgName, v.url, v.group].some((x) => x?.toLowerCase().includes(q))) return;
+        out.push(v);
+      });
+    }
+    return out;
+  }
+
+  private locate(uid: string) {
+    const s = this.state();
+    for (const p of s.manifest.playlists) {
+      const doc = s.docs[p.id];
+      const i = doc?.entries.findIndex((e) => e.uid === uid) ?? -1;
+      if (i >= 0) return { s, p, doc: doc!, index: i, entry: doc!.entries[i] };
+    }
+    throw notFound('Channel not found');
+  }
+
+  getEntry(uid: string): EntryView & { attributes: Record<string, string>; directives: string[] } {
+    const { s, p, index, entry } = this.locate(uid);
+    const baseBy = new Map((s.baseDocs[p.id]?.entries ?? []).map((e) => [e.uid, e]));
+    return { ...toView(entry, index, p, baseBy), attributes: entry.attributes, directives: entry.directives };
+  }
+
+  // ---------------------------------------------------------------- entry mutations
+
+  private findDuplicate(doc: PlaylistDoc, candidate: M3uEntry, pType: ReturnType<typeof playlistType>, exceptUid?: string) {
+    const key = stableKey(candidate, classify(candidate, pType));
+    const url = candidate.url.trim().toLowerCase();
+    for (const e of doc.entries) {
+      if (e.uid === exceptUid) continue;
+      if (e.url.trim().toLowerCase() === url) return { entry: e, reason: 'the same stream URL' };
+      if (stableKey(e, classify(e, pType)) === key) return { entry: e, reason: 'the same identity (tvg-id or name), which the app uses for favorites' };
+    }
+    return null;
+  }
+
+  private assertNoDuplicate(doc: PlaylistDoc, e: M3uEntry, pType: ReturnType<typeof playlistType>, exceptUid?: string) {
+    const dup = this.findDuplicate(doc, e, pType, exceptUid);
+    if (dup) {
+      throw conflict(`"${dup.entry.name}" in this playlist already has ${dup.reason}`, { uid: dup.entry.uid }, 'DUPLICATE');
+    }
+  }
+
+  /** Keeps the entry on the requested page: radio entries carry radio="true" like the existing files. */
+  private enforceKind(e: CatalogEntry, kind: ContentType, pType: ReturnType<typeof playlistType>): CatalogEntry {
+    if (pType === 'TV' && kind === 'RADIO') throw badRequest('A radio station cannot be added to a TV-only playlist');
+    if (pType === 'RADIO' && kind === 'TV') throw badRequest('A TV channel cannot be added to a radio-only playlist');
+    const attrs = { ...e.attributes };
+    if (kind === 'RADIO') attrs.radio = 'true';
+    else {
+      delete attrs.radio;
+      if (pType === 'MIXED' && classify({ ...e, attributes: attrs }, pType) !== 'TV') attrs['tvg-type'] = 'tv';
+    }
+    const next = { ...e, attributes: orderedAttributesKeepingExisting(e.attributes, attrs) };
+    return entryFingerprint(next) === entryFingerprint(e) ? e : (touch(next) as CatalogEntry);
+  }
+
+  private mutate<T>(fn: (s: CatalogState) => T): T {
+    const s = this.state();
+    const result = fn(s);
+    this.save(s);
+    return result;
+  }
+
+  createEntry(user: string, kind: ContentType, playlistId: string, fields: EntryFields, position?: number): EntryView {
+    return this.mutate((s) => {
+      const p = s.manifest.playlists.find((x) => x.id === playlistId);
+      if (!p) throw notFound(`Playlist '${playlistId}' not found`);
+      const pType = playlistType(p);
+      const doc = (s.docs[p.id] ??= { header: '#EXTM3U', preamble: [], trailer: [], entries: [] });
+      const blank: CatalogEntry = { uid: 'n' + randomUUID().replace(/-/g, '').slice(0, 15), duration: '-1', attributes: {}, name: '', url: '', directives: [], disabled: false };
+      let entry = applyFields(blank, { ...fields, tvgName: fields.tvgName || fields.name });
+      entry = { ...entry, attributes: orderedAttributes(entry.attributes) };
+      entry = this.enforceKind(entry, kind, pType);
+      if (classify(entry, pType) !== kind) throw badRequest(`The entry would be classified as ${classify(entry, pType)} by the app`);
+      this.assertNoDuplicate(doc, entry, pType);
+      const at = position === undefined ? doc.entries.length : Math.max(0, Math.min(position, doc.entries.length));
+      doc.entries.splice(at, 0, entry);
+      this.audit.record({
+        user,
+        action: kind === 'RADIO' ? 'radio.created' : 'channel.created',
+        targetType: kind === 'RADIO' ? 'radio' : 'channel',
+        targetId: entry.uid,
+        targetName: entry.name,
+        playlistId: p.id,
+        after: fields,
+      });
+      return toView(entry, at, p, new Map());
+    });
+  }
+
+  updateEntry(user: string, uid: string, fields: Partial<EntryFields>): EntryView {
+    const { p, doc, index, entry } = this.locate(uid);
+    const pType = playlistType(p);
+    const kind = classify(entry, pType);
+    let next = applyFields(entry, fields);
+    if (next !== entry && classify(next, pType) !== kind) next = this.enforceKind(next, kind, pType);
+    if (next === entry) return this.getEntry(uid);
+    this.assertNoDuplicate(doc, next, pType, uid);
+    const before = toView(entry, index, p, null);
+    return this.mutate((s) => {
+      s.docs[p.id].entries[index] = next;
+      const after = toView(next, index, p, null);
+      const changes = diffViews(before, after);
+      this.audit.record({
+        user,
+        action: changes.length === 1 && changes[0] === 'url' ? `${kindPrefix(kind)}.url_changed` : changes.length === 1 && changes[0] === 'group' ? `${kindPrefix(kind)}.category_changed` : `${kindPrefix(kind)}.updated`,
+        targetType: kind === 'RADIO' ? 'radio' : 'channel',
+        targetId: uid,
+        targetName: next.name,
+        playlistId: p.id,
+        before: pick(before, changes),
+        after: pick(after, changes),
+      });
+      return after;
+    });
+  }
+
+  deleteEntry(user: string, uid: string) {
+    const { p, index, entry } = this.locate(uid);
+    const kind = classify(entry, playlistType(p));
+    this.mutate((s) => {
+      s.docs[p.id].entries.splice(index, 1);
+    });
+    this.audit.record({
+      user,
+      action: `${kindPrefix(kind)}.deleted`,
+      targetType: kind === 'RADIO' ? 'radio' : 'channel',
+      targetId: uid,
+      targetName: entry.name,
+      playlistId: p.id,
+      before: toView(entry, index, p, null),
+    });
+  }
+
+  setDisabled(user: string, uid: string, disabled: boolean): EntryView {
+    const { p, index, entry } = this.locate(uid);
+    if (entry.disabled === disabled) return toView(entry, index, p, null);
+    const kind = classify(entry, playlistType(p));
+    const next = { ...(touch(entry) as CatalogEntry), disabled };
+    this.mutate((s) => {
+      s.docs[p.id].entries[index] = next;
+    });
+    this.audit.record({
+      user,
+      action: `${kindPrefix(kind)}.${disabled ? 'disabled' : 'enabled'}`,
+      targetType: kind === 'RADIO' ? 'radio' : 'channel',
+      targetId: uid,
+      targetName: entry.name,
+      playlistId: p.id,
+      before: { disabled: entry.disabled },
+      after: { disabled },
+    });
+    return toView(next, index, p, null);
+  }
+
+  /** Copy right after the original; disabled and without tvg-id until the admin edits it. */
+  duplicateEntry(user: string, uid: string): EntryView {
+    const { p, index, entry } = this.locate(uid);
+    const kind = classify(entry, playlistType(p));
+    const { 'tvg-id': _id, ...attrs } = entry.attributes;
+    const copy: CatalogEntry = {
+      ...(touch(entry) as CatalogEntry),
+      uid: 'n' + randomUUID().replace(/-/g, '').slice(0, 15),
+      name: `${entry.name} (copy)`,
+      attributes: { ...attrs, ...(attrs['tvg-name'] ? { 'tvg-name': `${attrs['tvg-name']} (copy)` } : {}) },
+      disabled: true,
+    };
+    this.mutate((s) => {
+      s.docs[p.id].entries.splice(index + 1, 0, copy);
+    });
+    this.audit.record({ user, action: `${kindPrefix(kind)}.duplicated`, targetType: kind === 'RADIO' ? 'radio' : 'channel', targetId: copy.uid, targetName: copy.name, playlistId: p.id, before: { from: uid } });
+    return toView(copy, index + 1, p, null);
+  }
+
+  copyToPlaylist(user: string, uid: string, targetId: string): EntryView {
+    const { p, entry } = this.locate(uid);
+    const kind = classify(entry, playlistType(p));
+    const target = this.playlistMeta(targetId);
+    if (target.id === p.id) throw badRequest('The channel is already in this playlist');
+    const tType = playlistType(target);
+    if ((tType === 'TV' && kind === 'RADIO') || (tType === 'RADIO' && kind === 'TV')) {
+      throw badRequest(`A ${kind === 'RADIO' ? 'radio station' : 'TV channel'} cannot be added to a ${tType} playlist`);
+    }
+    return this.mutate((s) => {
+      const doc = (s.docs[target.id] ??= { header: '#EXTM3U', preamble: [], trailer: [], entries: [] });
+      let copy: CatalogEntry = { ...(touch(entry) as CatalogEntry), uid: 'n' + randomUUID().replace(/-/g, '').slice(0, 15) };
+      copy = this.enforceKind(copy, kind, tType);
+      this.assertNoDuplicate(doc, copy, tType);
+      doc.entries.push(copy);
+      this.audit.record({ user, action: `${kindPrefix(kind)}.copied`, targetType: kind === 'RADIO' ? 'radio' : 'channel', targetId: copy.uid, targetName: copy.name, playlistId: target.id, before: { from: uid, playlistId: p.id } });
+      return toView(copy, doc.entries.length - 1, target, null);
+    });
+  }
+
+  moveEntry(user: string, uid: string, toIndex: number): EntryView {
+    const { p, index, entry } = this.locate(uid);
+    return this.mutate((s) => {
+      const list = s.docs[p.id].entries;
+      const to = Math.max(0, Math.min(toIndex, list.length - 1));
+      list.splice(index, 1);
+      list.splice(to, 0, entry);
+      this.audit.record({ user, action: `${kindPrefix(classify(entry, playlistType(p)))}.reordered`, targetType: 'channel', targetId: uid, targetName: entry.name, playlistId: p.id, before: { position: index }, after: { position: to } });
+      return toView(entry, to, p, null);
+    });
+  }
+
+  /** Reorders a playlist by the given uid list (missing uids keep their relative order at the end). */
+  reorderPlaylist(user: string, playlistId: string, uids: string[]) {
+    const p = this.playlistMeta(playlistId);
+    this.mutate((s) => {
+      const doc = s.docs[p.id];
+      const pos = new Map(uids.map((u, i) => [u, i]));
+      doc.entries = [...doc.entries].sort((a, b) => (pos.get(a.uid) ?? 1e9) - (pos.get(b.uid) ?? 1e9));
+    });
+    this.audit.record({ user, action: 'playlist.reordered', targetType: 'playlist', targetId: p.id, targetName: p.name, playlistId: p.id });
+  }
+
+  /** Sets the group of many entries at once (category rename / move / delete). */
+  setGroup(uids: string[] | ((e: EntryView) => boolean), group: string | null): number {
+    const s = this.state();
+    let count = 0;
+    for (const p of s.manifest.playlists) {
+      const doc = s.docs[p.id];
+      if (!doc) continue;
+      doc.entries = doc.entries.map((e, i) => {
+        const match = Array.isArray(uids) ? uids.includes(e.uid) : uids(toView(e, i, p, null));
+        if (!match) return e;
+        const next = applyFields(e, { group: group ?? '' });
+        if (next !== e) count++;
+        return next;
+      });
+    }
+    this.save(s);
+    return count;
+  }
+
+  // ---------------------------------------------------------------- playlists
+
+  createPlaylist(user: string, input: { id: string; name: string; description?: string; type: 'TV' | 'RADIO' | 'MIXED' }) {
+    return this.mutate((s) => {
+      if (s.manifest.playlists.some((p) => p.id === input.id) || s.baseManifest.playlists.some((p) => p.id === input.id)) {
+        throw conflict(`Playlist id '${input.id}' is already used. Ids must never be reused.`);
+      }
+      const path = `playlists/${input.id}.m3u`;
+      const url = this.rawPrefix + path;
+      if (s.manifest.playlists.some((p) => p.url === url)) throw conflict(`File ${path} is already used by another playlist`);
+      const p: ManifestPlaylist = {
+        id: input.id,
+        name: input.name,
+        ...(input.description ? { description: input.description } : {}),
+        type: input.type,
+        url,
+        version: 0,
+        enabled: true,
+        sha256: '',
+      };
+      s.manifest.playlists.push(p);
+      s.docs[p.id] = { header: '#EXTM3U', preamble: [], trailer: [], entries: [] };
+      this.audit.record({ user, action: 'playlist.created', targetType: 'playlist', targetId: p.id, targetName: p.name, playlistId: p.id, after: input });
+      return p;
+    });
+  }
+
+  updatePlaylist(user: string, id: string, patch: { name?: string; description?: string | null; enabled?: boolean; epgUrl?: string | null }) {
+    return this.mutate((s) => {
+      const p = s.manifest.playlists.find((x) => x.id === id);
+      if (!p) throw notFound(`Playlist '${id}' not found`);
+      const before = { name: p.name, description: p.description, enabled: p.enabled, epgUrl: p.epgUrl };
+      if (patch.name !== undefined) p.name = patch.name;
+      if (patch.description !== undefined) {
+        if (patch.description) p.description = patch.description;
+        else delete p.description;
+      }
+      if (patch.enabled !== undefined) p.enabled = patch.enabled;
+      if (patch.epgUrl !== undefined) {
+        if (patch.epgUrl) p.epgUrl = patch.epgUrl;
+        else delete p.epgUrl;
+      }
+      const action = patch.enabled !== undefined && patch.enabled !== before.enabled ? (patch.enabled ? 'playlist.enabled' : 'playlist.disabled') : 'playlist.updated';
+      this.audit.record({ user, action, targetType: 'playlist', targetId: id, targetName: p.name, playlistId: id, before, after: patch });
+      return p;
+    });
+  }
+
+  /** Adds parsed entries to a playlist (merge) or replaces its content (replace). */
+  importEntries(user: string, playlistId: string, entries: M3uEntry[], mode: 'merge' | 'replace') {
+    const p = this.playlistMeta(playlistId);
+    const pType = playlistType(p);
+    return this.mutate((s) => {
+      const doc = (s.docs[p.id] ??= { header: '#EXTM3U', preamble: [], trailer: [], entries: [] });
+      const removed = mode === 'replace' ? doc.entries.length : 0;
+      if (mode === 'replace') doc.entries = [];
+      let added = 0;
+      let skipped = 0;
+      for (const e of entries) {
+        const entry: CatalogEntry = { ...(touch(e) as M3uEntry), uid: 'n' + randomUUID().replace(/-/g, '').slice(0, 15) };
+        if (this.findDuplicate(doc, entry, pType)) {
+          skipped++;
+          continue;
+        }
+        doc.entries.push(entry);
+        added++;
+      }
+      this.audit.record({ user, action: mode === 'replace' ? 'playlist.replaced' : 'playlist.imported', targetType: 'playlist', targetId: p.id, targetName: p.name, playlistId: p.id, after: { added, skipped, removed } });
+      return { added, skipped, removed };
+    });
+  }
+
+  exportText(id: string, source: 'draft' | 'published'): string {
+    const s = this.state();
+    this.playlistMeta(id);
+    if (source === 'published') {
+      const t = s.baseTexts[id];
+      if (t == null) throw notFound('This playlist has not been published yet');
+      return t;
+    }
+    return this.buildOutput(s).files.find((f) => f.playlistId === id)!.text;
+  }
+
+  findDuplicates(playlistId: string, e: M3uEntry) {
+    const s = this.state();
+    const p = this.playlistMeta(playlistId);
+    const doc = s.docs[p.id];
+    return doc ? this.findDuplicate(doc, e, playlistType(p)) : null;
+  }
+}
+
+function kindPrefix(kind: ContentType) {
+  return kind === 'RADIO' ? 'radio' : 'channel';
+}
+
+function orderedAttributesKeepingExisting(original: Record<string, string>, next: Record<string, string>) {
+  const out: Record<string, string> = {};
+  for (const k of Object.keys(original)) if (k in next) out[k] = next[k];
+  for (const [k, v] of Object.entries(next)) if (!(k in out)) out[k] = v;
+  return out;
+}
+
+const DIFF_FIELDS = ['name', 'url', 'group', 'logo', 'tvgId', 'tvgName', 'language', 'country', 'description', 'userAgent', 'referrer', 'disabled', 'extraAttributes'] as const;
+
+export function diffViews(a: EntryView, b: EntryView): string[] {
+  return DIFF_FIELDS.filter((k) => JSON.stringify(a[k]) !== JSON.stringify(b[k]));
+}
+
+function pick(v: EntryView, keys: string[]) {
+  return Object.fromEntries(keys.map((k) => [k, (v as unknown as Record<string, unknown>)[k]]));
+}

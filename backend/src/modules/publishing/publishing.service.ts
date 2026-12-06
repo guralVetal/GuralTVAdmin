@@ -1,0 +1,261 @@
+import { randomUUID } from 'node:crypto';
+import { AppError, badRequest } from '../../lib/errors.js';
+import { logger } from '../../lib/logger.js';
+import { validateCatalogM3u, validateManifest, type ValidationIssue } from '../../lib/manifest.js';
+import { isHttpUrl } from '../../lib/m3u.js';
+import { JsonStore, Mutex } from '../../lib/store.js';
+import { diffViews, type CatalogOutput, type CatalogService } from '../catalog/catalog.service.js';
+import { toView, type EntryView } from '../catalog/model.js';
+import type { CatalogRepoClient } from '../github/client.js';
+import type { AuditLog } from '../history/audit.js';
+import type { Notifications } from '../notifications/notifications.js';
+
+export interface Publication {
+  id: string;
+  at: string;
+  user: string;
+  status: 'success' | 'failed' | 'conflict';
+  message: string;
+  commitSha?: string;
+  commitUrl?: string;
+  catalogVersion?: number;
+  playlists: { id: string; versionBefore: number; versionAfter: number }[];
+  error?: string;
+}
+
+export interface ValidationResult {
+  valid: boolean;
+  errors: ValidationIssue[];
+  warnings: ValidationIssue[];
+}
+
+type Summary = Pick<EntryView, 'uid' | 'name' | 'url' | 'group' | 'logo' | 'type' | 'stableKey' | 'disabled'>;
+const summary = (v: EntryView): Summary => ({
+  uid: v.uid,
+  name: v.name,
+  url: v.url,
+  group: v.group,
+  logo: v.logo,
+  type: v.type,
+  stableKey: v.stableKey,
+  disabled: v.disabled,
+});
+
+export class PublishingService {
+  private log: JsonStore<Publication[]>;
+  private mutex = new Mutex();
+
+  constructor(
+    dataDir: string,
+    private readonly catalog: CatalogService,
+    private readonly client: CatalogRepoClient,
+    private readonly audit: AuditLog,
+    private readonly notifications: Notifications,
+  ) {
+    this.log = new JsonStore<Publication[]>(dataDir, 'publications.json', () => []);
+  }
+
+  publications(): Publication[] {
+    return this.log.get();
+  }
+
+  lastSuccess(): Publication | undefined {
+    return this.log.get().find((p) => p.status === 'success');
+  }
+
+  validate(out: CatalogOutput = this.catalog.buildOutput()): ValidationResult {
+    const issues: ValidationIssue[] = [...validateManifest(out.manifest, this.catalog.rawPrefix)];
+    for (const f of out.files) {
+      try {
+        validateCatalogM3u(f.path, f.text);
+      } catch (e) {
+        issues.push({ level: 'error', playlistId: f.playlistId, message: (e as Error).message });
+      }
+    }
+    const s = this.catalog.state();
+    for (const p of s.manifest.playlists) {
+      const views = this.catalog.allEntries({ playlistId: p.id });
+      const baseViews = new Map(
+        (s.baseDocs[p.id]?.entries ?? []).map((e, i) => [e.uid, toView(e, i, p, null)] as const),
+      );
+      const urls = new Map<string, string>();
+      const keys = new Map<string, string>();
+      for (const v of views) {
+        if (v.disabled) continue;
+        const where = `${p.id}: "${v.name}"`;
+        if (!v.group) issues.push({ level: 'warning', playlistId: p.id, message: `${where} has no category` });
+        if (v.logo && !isHttpUrl(v.logo)) issues.push({ level: 'warning', playlistId: p.id, message: `${where} has a logo URL the app will ignore` });
+        if (v.url.startsWith('http://')) issues.push({ level: 'warning', playlistId: p.id, message: `${where} uses plain HTTP` });
+        const u = v.url.toLowerCase();
+        if (urls.has(u)) issues.push({ level: 'warning', playlistId: p.id, message: `${where} duplicates the stream URL of "${urls.get(u)}"` });
+        urls.set(u, v.name);
+        if (keys.has(v.stableKey)) {
+          issues.push({ level: 'error', playlistId: p.id, message: `${where} has the same identity (${v.stableKey}) as "${keys.get(v.stableKey)}"; favorites would collide` });
+        }
+        keys.set(v.stableKey, v.name);
+        const before = baseViews.get(v.uid);
+        if (before && before.stableKey !== v.stableKey) {
+          issues.push({ level: 'warning', playlistId: p.id, message: `${where}: app identity changes ${before.stableKey} → ${v.stableKey}; users lose it from favorites` });
+        }
+      }
+    }
+    return {
+      valid: !issues.some((i) => i.level === 'error'),
+      errors: issues.filter((i) => i.level === 'error'),
+      warnings: issues.filter((i) => i.level === 'warning'),
+    };
+  }
+
+  preview() {
+    const s = this.catalog.state();
+    const out = this.catalog.buildOutput(s);
+    const playlists = out.manifest.playlists.map((after) => {
+      const before = s.baseManifest.playlists.find((p) => p.id === after.id);
+      const meta = s.manifest.playlists.find((p) => p.id === after.id)!;
+      const baseEntries = (s.baseDocs[after.id]?.entries ?? []).map((e, i) => toView(e, i, meta, null));
+      const draftEntries = (s.docs[after.id]?.entries ?? []).map((e, i) => toView(e, i, meta, null));
+      const baseBy = new Map(baseEntries.map((v) => [v.uid, v]));
+      const draftBy = new Map(draftEntries.map((v) => [v.uid, v]));
+      const added = draftEntries.filter((v) => !baseBy.has(v.uid)).map(summary);
+      const removed = baseEntries.filter((v) => !draftBy.has(v.uid)).map(summary);
+      const modified = draftEntries
+        .filter((v) => baseBy.has(v.uid))
+        .map((v) => {
+          const b = baseBy.get(v.uid)!;
+          const fields = diffViews(b, v);
+          return {
+            uid: v.uid,
+            name: v.name,
+            type: v.type,
+            changes: fields.map((f) => ({ field: f, before: (b as never)[f], after: (v as never)[f] })),
+            stableKeyChanged: b.stableKey !== v.stableKey,
+          };
+        })
+        .filter((m) => m.changes.length > 0);
+      const commonBase = baseEntries.filter((v) => draftBy.has(v.uid)).map((v) => v.uid);
+      const commonDraft = draftEntries.filter((v) => baseBy.has(v.uid)).map((v) => v.uid);
+      const file = out.files.find((f) => f.playlistId === after.id)!;
+      const metaChanges = (['name', 'description', 'enabled', 'type', 'epgUrl'] as const)
+        .filter((k) => JSON.stringify(before?.[k]) !== JSON.stringify(after[k]))
+        .map((k) => ({ field: k, before: before?.[k], after: after[k] }));
+      return {
+        id: after.id,
+        name: after.name,
+        path: file.path,
+        isNew: !before,
+        contentChanged: file.changed,
+        versionBefore: before?.version ?? null,
+        versionAfter: after.version,
+        shaBefore: before?.sha256 ?? null,
+        shaAfter: after.sha256,
+        metaChanges,
+        added,
+        removed,
+        modified,
+        reordered: JSON.stringify(commonBase) !== JSON.stringify(commonDraft),
+        changedUrls: modified.filter((m) => m.changes.some((c) => c.field === 'url')).length,
+        changedCategories: modified.filter((m) => m.changes.some((c) => c.field === 'group')).length,
+        changedLogos: modified.filter((m) => m.changes.some((c) => c.field === 'logo')).length,
+      };
+    });
+    return {
+      baseSha: s.baseSha,
+      changed: out.changed,
+      catalogVersionBefore: s.baseManifest.version,
+      catalogVersionAfter: out.manifest.version,
+      playlists,
+      validation: this.validate(out),
+      files: [
+        ...out.files.filter((f) => f.changed).map((f) => ({ path: f.path, before: f.baseText, after: f.text })),
+        ...(out.manifestChanged ? [{ path: 'manifest.json', before: s.baseManifestText, after: out.manifestText }] : []),
+      ],
+    };
+  }
+
+  pendingSummary() {
+    const p = this.preview();
+    const count = p.playlists.reduce((n, x) => n + x.added.length + x.removed.length + x.modified.length + x.metaChanges.length + (x.reordered ? 1 : 0), 0);
+    return { changed: p.changed, count, files: p.files.map((f) => f.path) };
+  }
+
+  async publish(user: string, message?: string) {
+    return this.mutex.run(async () => {
+      if (!this.client.configured) {
+        throw new AppError(503, 'GITHUB_NOT_CONFIGURED', 'GITHUB_TOKEN is not configured on the server');
+      }
+      const s = this.catalog.state();
+      const out = this.catalog.buildOutput(s);
+      if (!out.changed) throw badRequest('There are no changes to publish');
+      const validation = this.validate(out);
+      if (!validation.valid) throw new AppError(422, 'VALIDATION_FAILED', 'Validation failed; fix the errors before publishing', validation);
+
+      const versions = out.manifest.playlists
+        .filter((p) => out.changedPlaylists.includes(p.id))
+        .map((p) => ({ id: p.id, versionBefore: s.baseManifest.playlists.find((b) => b.id === p.id)?.version ?? 0, versionAfter: p.version }));
+      const commitMessage =
+        message?.trim() ||
+        `Update catalog to v${out.manifest.version}` +
+          (versions.length ? `: ${versions.map((v) => `${v.id} v${v.versionAfter}`).join(', ')}` : '') +
+          `\n\nPublished by ${user} via GuralTV Admin.`;
+      const files = [
+        ...out.files.filter((f) => f.changed).map((f) => ({ path: f.path, content: f.text })),
+        { path: 'manifest.json', content: out.manifestText },
+      ];
+      const record: Publication = {
+        id: randomUUID(),
+        at: new Date().toISOString(),
+        user,
+        status: 'success',
+        message: commitMessage.split('\n')[0],
+        playlists: versions,
+        catalogVersion: out.manifest.version,
+      };
+      try {
+        const commit = await this.client.commitFiles(s.baseSha, files, commitMessage);
+        record.commitSha = commit.sha;
+        record.commitUrl = commit.url;
+        this.catalog.applyPublished(commit, out);
+        this.audit.resolvePending('published', { sha: commit.sha, url: commit.url });
+        this.audit.record({
+          user,
+          action: 'catalog.published',
+          targetType: 'catalog',
+          status: 'published',
+          commitSha: commit.sha,
+          commitUrl: commit.url,
+          message: record.message,
+          after: { catalogVersion: out.manifest.version, playlists: versions },
+        });
+        this.notifications.push({ level: 'success', title: `Catalog v${out.manifest.version} published`, message: commit.sha.slice(0, 7), link: commit.url });
+        logger.info('catalog published', { sha: commit.sha, version: out.manifest.version });
+        return { publication: record, commit, validation };
+      } catch (e) {
+        const err = e as AppError;
+        record.status = err.code === 'STALE_BASE' ? 'conflict' : 'failed';
+        record.error = err.message;
+        let details = err.details;
+        if (err.code === 'STALE_BASE') {
+          try {
+            const head = await this.client.getHead();
+            details = { ...(err.details as object), remoteSha: head.sha, remoteMessage: head.message, changedFiles: await this.client.changedFiles(s.baseSha, head.sha) };
+          } catch {
+            /* keep original details */
+          }
+        }
+        this.audit.record({ user, action: 'catalog.publish_failed', targetType: 'catalog', status: 'failed', message: err.message });
+        this.notifications.push({
+          level: 'error',
+          title: record.status === 'conflict' ? 'Publication blocked: remote catalog changed' : 'Publication failed',
+          message: err.message + ' Your changes are kept.',
+        });
+        logger.warn('publication failed', { code: err.code, message: err.message });
+        throw err instanceof AppError ? new AppError(err.status, err.code, err.message, details) : e;
+      } finally {
+        this.log.update((all) => {
+          all.unshift(record);
+          if (all.length > 500) all.length = 500;
+        });
+      }
+    });
+  }
+}

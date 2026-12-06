@@ -1,0 +1,209 @@
+import express, { Router } from 'express';
+import { z } from 'zod';
+import { classify, stableKey } from '../../lib/classify.js';
+import { badRequest } from '../../lib/errors.js';
+import { CATALOG_STREAM_SCHEMES, entryGroup, entryLogo, parseM3u, urlScheme } from '../../lib/m3u.js';
+import type { Ctx } from '../../context.js';
+import { h, parse, user } from '../../middleware/http.js';
+import { applyFields, playlistType, type CatalogEntry } from '../catalog/model.js';
+import { withMonitoring } from '../channels/channels.routes.js';
+
+const importBase = z.object({
+  playlistId: z.string().min(1),
+  content: z.string().min(1).max(20 * 1024 * 1024),
+  filename: z.string().max(300).optional(),
+});
+
+const importApply = importBase.extend({
+  mode: z.enum(['merge', 'replace']),
+  selected: z.array(z.number().int().min(0)).max(100000),
+  confirmReplace: z.boolean().optional(),
+  group: z.string().trim().max(100).refine((v) => !/["\r\n]/.test(v)).optional(),
+});
+
+export function playlistRoutes(ctx: Ctx) {
+  const r = Router();
+  r.use(h(async (_req, _res, next) => {
+    await ctx.catalog.ensureLoaded();
+    next();
+  }));
+
+  const lastModified = new Map<string, { at: number; commit: unknown }>();
+  async function lastCommitFor(path: string) {
+    const c = lastModified.get(path);
+    if (c && Date.now() - c.at < 5 * 60_000) return c.commit;
+    try {
+      const [commit] = await ctx.client.listCommits({ page: 1, perPage: 1, path });
+      lastModified.set(path, { at: Date.now(), commit: commit ?? null });
+      return commit ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function overview(id: string) {
+    const s = ctx.catalog.state();
+    const out = ctx.catalog.buildOutput(s);
+    const p = s.manifest.playlists.find((x) => x.id === id)!;
+    const published = s.baseManifest.playlists.find((x) => x.id === id);
+    const file = out.files.find((f) => f.playlistId === id)!;
+    const entries = ctx.catalog.allEntries({ playlistId: id });
+    const lastPub = ctx.publishing.publications().find((x) => x.status === 'success' && x.playlists.some((pp) => pp.id === id));
+    return {
+      id: p.id,
+      name: p.name,
+      description: p.description ?? null,
+      type: playlistType(p),
+      url: p.url,
+      path: file.path,
+      epgUrl: p.epgUrl ?? null,
+      enabled: p.enabled,
+      publishedEnabled: published?.enabled ?? null,
+      version: published?.version ?? 0,
+      nextVersion: out.manifest.playlists.find((x) => x.id === id)?.version ?? 0,
+      sha256: published?.sha256 ?? null,
+      entries: entries.length,
+      tv: entries.filter((e) => e.type === 'TV').length,
+      radio: entries.filter((e) => e.type === 'RADIO').length,
+      disabledEntries: entries.filter((e) => e.disabled).length,
+      pending: file.changed || JSON.stringify(published ?? null) !== JSON.stringify(p),
+      isNew: !published,
+      lastModified: published ? await lastCommitFor(file.path) : null,
+      lastPublication: lastPub ? { at: lastPub.at, commitSha: lastPub.commitSha, commitUrl: lastPub.commitUrl, user: lastPub.user } : null,
+    };
+  }
+
+  r.get('/', h(async (_req, res) => {
+    const ids = ctx.catalog.state().manifest.playlists.map((p) => p.id);
+    res.json({ items: await Promise.all(ids.map(overview)) });
+  }));
+
+  r.post('/', (req, res) => {
+    const b = parse(
+      z.object({
+        id: z.string().regex(/^[a-z0-9][a-z0-9-]{1,48}$/, 'Use 2-49 lowercase letters, digits and dashes'),
+        name: z.string().trim().min(1).max(100),
+        description: z.string().trim().max(300).optional(),
+        type: z.enum(['TV', 'RADIO', 'MIXED']),
+      }),
+      req.body,
+    );
+    res.status(201).json(ctx.catalog.createPlaylist(user(req), b));
+  });
+
+  r.get('/:id', h(async (req, res) => {
+    const id = String(req.params.id);
+    ctx.catalog.playlistMeta(id);
+    res.json({ ...(await overview(id)), items: ctx.catalog.allEntries({ playlistId: id }).map((e) => withMonitoring(ctx, e)) });
+  }));
+
+  r.put('/:id', (req, res) => {
+    const b = parse(
+      z.object({
+        name: z.string().trim().min(1).max(100).optional(),
+        description: z.string().trim().max(300).nullable().optional(),
+        enabled: z.boolean().optional(),
+        epgUrl: z.string().trim().url().startsWith('https://').nullable().optional().or(z.literal('')),
+      }),
+      req.body,
+    );
+    res.json(ctx.catalog.updatePlaylist(user(req), String(req.params.id), { ...b, epgUrl: b.epgUrl === '' ? null : b.epgUrl }));
+  });
+
+  r.post('/:id/reorder', (req, res) => {
+    const { uids } = parse(z.object({ uids: z.array(z.string()).max(100000) }), req.body);
+    ctx.catalog.reorderPlaylist(user(req), String(req.params.id), uids);
+    res.json({ ok: true });
+  });
+
+  r.get('/:id/export', (req, res) => {
+    const id = String(req.params.id);
+    const source = req.query.source === 'published' ? 'published' : 'draft';
+    const text = ctx.catalog.exportText(id, source);
+    res.setHeader('Content-Type', 'audio/x-mpegurl; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${id}${source === 'published' ? '' : '-draft'}.m3u"`);
+    res.send(text);
+  });
+
+  r.post('/:id/validate', (req, res) => {
+    const id = String(req.params.id);
+    ctx.catalog.playlistMeta(id);
+    const v = ctx.publishing.validate();
+    const only = (l: typeof v.errors) => l.filter((i) => !i.playlistId || i.playlistId === id);
+    const errors = only(v.errors);
+    res.json({ valid: errors.length === 0, errors, warnings: only(v.warnings) });
+  });
+
+  // ---- import: parse → preview → apply (never overwrites without explicit confirmation)
+  const big = express.json({ limit: '25mb' });
+
+  function analyse(playlistId: string, content: string) {
+    const meta = ctx.catalog.playlistMeta(playlistId);
+    const pType = playlistType(meta);
+    const doc = parseM3u(content);
+    const seenUrls = new Map<string, number>();
+    const seenKeys = new Map<string, number>();
+    const entries = doc.entries.map((e, index) => {
+      const type = classify(e, pType === 'MIXED' ? null : pType);
+      const key = stableKey(e, type);
+      const issues: string[] = [];
+      if (!CATALOG_STREAM_SCHEMES.includes(urlScheme(e.url) ?? '')) issues.push('URL scheme not accepted by the catalog CI');
+      if (!entryGroup(e)) issues.push('No category');
+      const u = e.url.toLowerCase();
+      const dupInFile = seenUrls.has(u) ? seenUrls.get(u)! : seenKeys.has(key) ? seenKeys.get(key)! : null;
+      seenUrls.set(u, index);
+      seenKeys.set(key, index);
+      const dup = ctx.catalog.findDuplicates(playlistId, e);
+      return {
+        index,
+        name: e.name,
+        url: e.url,
+        group: entryGroup(e),
+        logo: entryLogo(e),
+        tvgId: e.attributes['tvg-id'] ?? null,
+        type,
+        disabled: e.disabled,
+        attributes: e.attributes,
+        valid: !issues.some((i) => i.startsWith('URL')),
+        issues,
+        duplicateInFile: dupInFile,
+        duplicateOf: dup ? { uid: dup.entry.uid, name: dup.entry.name, reason: dup.reason } : null,
+      };
+    });
+    return { doc, entries, meta };
+  }
+
+  r.post('/import/preview', big, (req, res) => {
+    const b = parse(importBase, req.body);
+    const { doc, entries, meta } = analyse(b.playlistId, b.content);
+    res.json({
+      playlist: { id: meta.id, name: meta.name, type: playlistType(meta) },
+      hasHeader: doc.header !== null,
+      entries,
+      parseErrors: doc.issues,
+      summary: {
+        total: entries.length,
+        valid: entries.filter((e) => e.valid).length,
+        duplicates: entries.filter((e) => e.duplicateOf || e.duplicateInFile !== null).length,
+        errors: doc.issues.length,
+        currentEntries: ctx.catalog.allEntries({ playlistId: meta.id }).length,
+      },
+    });
+  });
+
+  r.post('/import', big, (req, res) => {
+    const b = parse(importApply, req.body);
+    if (b.mode === 'replace' && !b.confirmReplace) {
+      throw badRequest('Replacing the playlist content requires explicit confirmation (confirmReplace: true)');
+    }
+    const { doc, entries } = analyse(b.playlistId, b.content);
+    const wanted = new Set(b.selected);
+    const picked = doc.entries
+      .filter((_, i) => wanted.has(i) && entries[i].valid)
+      .map((e) => (b.group ? applyFields({ ...e, uid: '' } as CatalogEntry, { group: b.group }) : e));
+    if (!picked.length) throw badRequest('No valid entries selected');
+    res.json(ctx.catalog.importEntries(user(req), b.playlistId, picked, b.mode));
+  });
+
+  return r;
+}
