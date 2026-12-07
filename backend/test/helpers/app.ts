@@ -6,11 +6,12 @@ import { createApp, createContext } from '../../src/app.js';
 import { loadConfig } from '../../src/config/env.js';
 import { hashPassword } from '../../src/modules/auth/password.js';
 import type { checkStream } from '../../src/modules/monitoring/checker.js';
+import type { ShortLinkProvider } from '../../src/lib/shortLinks.js';
 import { FakeGitHub } from './fakeGithub.js';
 
 export const PASSWORD = 'correct horse battery';
 
-export async function setup(opts: { checker?: typeof checkStream; github?: FakeGitHub; env?: Record<string, string> } = {}) {
+export async function setup(opts: { checker?: typeof checkStream; github?: FakeGitHub; env?: Record<string, string>; shortLinks?: ShortLinkProvider } = {}) {
   const dataDir = mkdtempSync(path.join(tmpdir(), 'gtv-admin-'));
   const config = loadConfig({
     NODE_ENV: 'test',
@@ -20,10 +21,11 @@ export async function setup(opts: { checker?: typeof checkStream; github?: FakeG
     GITHUB_OWNER: 'guralVetal',
     GITHUB_REPOSITORY: 'iptv-playlists',
     GITHUB_BRANCH: 'main',
+    SHORTLINK_PROVIDER: 'none',
     ...opts.env,
   });
   const github = opts.github ?? FakeGitHub.fromFixtures();
-  const ctx = createContext(config, github, opts.checker);
+  const ctx = createContext(config, github, opts.checker, opts.shortLinks ?? null);
   const app = createApp(ctx);
   const agent = request.agent(app);
   return { app, agent, ctx, github, dataDir };

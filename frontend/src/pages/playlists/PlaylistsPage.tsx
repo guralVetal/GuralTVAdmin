@@ -1,10 +1,11 @@
 import { Alert, App, Badge, Button, Card, Dropdown, Form, Input, Modal, Select, Space, Switch, Table, Tag, Tooltip, Typography } from 'antd';
-import { CheckCircle2, Download, ExternalLink, Link2, ListMusic, MoreHorizontal, Pencil, Plus, Radio as RadioIcon, RefreshCw, Upload } from 'lucide-react';
+import { CheckCircle2, Download, ExternalLink, Link2, ListMusic, MoreHorizontal, Pencil, Plus, QrCode, Radio as RadioIcon, RefreshCw, Upload } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { PageHeader } from '../../components/PageHeader';
 import { PendingBanner } from '../../components/PendingBanner';
-import { useAction, usePlaylists } from '../../hooks/queries';
+import { createShortLinks, ShortLink, shortLinkMessage } from '../../components/ShortLink';
+import { useAction, usePlaylists, useShortLinkSettings } from '../../hooks/queries';
 import { api } from '../../services/api';
 import type { PlaylistOverview, ValidationResult } from '../../types';
 import { fmtAgo, fmtSource, shortSha } from '../../utils/format';
@@ -105,6 +106,9 @@ export function PlaylistsPage() {
   const nav = useNavigate();
   const [sp, setSp] = useSearchParams();
   const { data, isLoading } = usePlaylists();
+  const shortLinksEnabled = useShortLinkSettings().data?.enabled ?? false;
+  const missingShortLinks = (data ?? []).filter((p) => !p.shortUrl).length;
+  const createMissing = useAction(() => createShortLinks(), shortLinkMessage);
   const [editing, setEditing] = useState<PlaylistOverview | null>(null);
   const [creating, setCreating] = useState(false);
   const [importing, setImporting] = useState<{ id?: string; url?: string; rb?: boolean } | null>(sp.get('import') ? {} : null);
@@ -125,6 +129,11 @@ export function PlaylistsPage() {
         subtitle="Playlists listed in manifest.json of the catalog repository"
         extra={
           <Space wrap>
+            {shortLinksEnabled && missingShortLinks > 0 && (
+              <Tooltip title="Short links for typing the playlist on TVs and other players; added to manifest.json at the next publication">
+                <Button icon={<QrCode size={15} />} loading={createMissing.isPending} onClick={() => createMissing.mutate(undefined)}>Create short links ({missingShortLinks})</Button>
+              </Tooltip>
+            )}
             <Button icon={<Upload size={15} />} onClick={() => setImporting({})}>Import M3U</Button>
             <Button icon={<Link2 size={15} />} onClick={() => setImporting({ url: '' })}>Import from link</Button>
             <Button type="primary" icon={<Plus size={15} />} onClick={() => setCreating(true)}>New playlist</Button>
@@ -139,7 +148,7 @@ export function PlaylistsPage() {
           loading={isLoading}
           dataSource={data}
           pagination={false}
-          scroll={{ x: 1000 }}
+          scroll={{ x: 1200 }}
           columns={[
             {
               title: 'Playlist',
@@ -158,6 +167,7 @@ export function PlaylistsPage() {
                 </div>
               ),
             },
+            { title: 'Short link', width: 210, render: (_, p) => <ShortLink playlist={p} enabled={shortLinksEnabled} /> },
             { title: 'Type', dataIndex: 'type', width: 90, render: (t) => <Tag bordered={false} color={t === 'TV' ? 'purple' : t === 'RADIO' ? 'cyan' : 'geekblue'}>{t}</Tag> },
             { title: 'Entries', width: 130, render: (_, p) => <span>{p.entries}<span className="muted small"> ({p.tv} TV · {p.radio} radio{p.disabledEntries ? ` · ${p.disabledEntries} off` : ''})</span></span> },
             { title: 'Version', width: 110, render: (_, p) => <span>v{p.version}{p.nextVersion !== p.version && <span className="accent"> → v{p.nextVersion}</span>}</span> },

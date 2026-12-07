@@ -7,8 +7,9 @@ import { ChannelLogo } from '../../components/ChannelLogo';
 import { EntryFormModal } from '../../components/EntryFormModal';
 import { PageHeader } from '../../components/PageHeader';
 import { PendingBanner } from '../../components/PendingBanner';
+import { ShortLink } from '../../components/ShortLink';
 import { StatusTag } from '../../components/StatusTag';
-import { entryBase, useAction, useInvalidateCatalog } from '../../hooks/queries';
+import { entryBase, useAction, useInvalidateCatalog, useShortLinkSettings } from '../../hooks/queries';
 import { api, errorMessage } from '../../services/api';
 import type { ContentType, Entry, PlaylistOverview } from '../../types';
 import { fmtAgo, fmtDate, fmtSource, shortSha } from '../../utils/format';
@@ -24,6 +25,7 @@ export function PlaylistDetailPage() {
   const { modal, message } = App.useApp();
   const invalidate = useInvalidateCatalog();
   const { data, isLoading, error } = useQuery({ queryKey: ['playlist', id], queryFn: async () => (await api.get<Detail>(`/playlists/${id}`)).data });
+  const shortLinksEnabled = useShortLinkSettings().data?.enabled ?? false;
   const [search, setSearch] = useState('');
   const [editing, setEditing] = useState<Entry | null>(null);
   const [adding, setAdding] = useState<ContentType | null>(null);
@@ -107,6 +109,7 @@ export function PlaylistDetailPage() {
             <Descriptions.Item label="SHA-256"><Typography.Text className="mono small" copyable={!!data.sha256}>{data.sha256 ? data.sha256.slice(0, 16) + '…' : '—'}</Typography.Text></Descriptions.Item>
             <Descriptions.Item label="Last commit">{data.lastModified ? <a href={data.lastModified.url} target="_blank" rel="noreferrer noopener">{shortSha(data.lastModified.sha)} · {fmtDate(data.lastModified.date)}</a> : '—'}</Descriptions.Item>
             <Descriptions.Item label="Public URL"><a href={data.url} target="_blank" rel="noreferrer noopener" className="small">raw.githubusercontent.com ↗</a></Descriptions.Item>
+            <Descriptions.Item label="Short link"><ShortLink playlist={data} enabled={shortLinksEnabled} /></Descriptions.Item>
             {data.source && (
               <Descriptions.Item label={data.source.kind === 'radio-browser' ? 'Source' : 'Source link'} span={4}>
                 {data.source.kind === 'radio-browser' ? (

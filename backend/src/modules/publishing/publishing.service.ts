@@ -4,11 +4,12 @@ import { logger } from '../../lib/logger.js';
 import { validateCatalogM3u, validateManifest, type ValidationIssue } from '../../lib/manifest.js';
 import { isHttpUrl } from '../../lib/m3u.js';
 import { JsonStore, Mutex } from '../../lib/store.js';
-import { diffViews, type CatalogOutput, type CatalogService } from '../catalog/catalog.service.js';
+import { diffViews, PLAYLIST_META_KEYS, type CatalogOutput, type CatalogService } from '../catalog/catalog.service.js';
 import { toView, type EntryView } from '../catalog/model.js';
 import type { CatalogRepoClient } from '../github/client.js';
 import type { AuditLog } from '../history/audit.js';
 import type { Notifications } from '../notifications/notifications.js';
+import type { ShortLinkService } from '../shortlinks/shortLinks.service.js';
 
 export interface Publication {
   id: string;
@@ -51,6 +52,7 @@ export class PublishingService {
     private readonly client: CatalogRepoClient,
     private readonly audit: AuditLog,
     private readonly notifications: Notifications,
+    private readonly shortLinks?: ShortLinkService,
   ) {
     this.log = new JsonStore<Publication[]>(dataDir, 'publications.json', () => []);
   }
@@ -138,7 +140,7 @@ export class PublishingService {
       const commonBase = baseEntries.filter((v) => draftBy.has(v.uid)).map((v) => v.uid);
       const commonDraft = draftEntries.filter((v) => baseBy.has(v.uid)).map((v) => v.uid);
       const file = out.files.find((f) => f.playlistId === after.id)!;
-      const metaChanges = (['name', 'description', 'enabled', 'type', 'epgUrl'] as const)
+      const metaChanges = PLAYLIST_META_KEYS
         .filter((k) => JSON.stringify(before?.[k]) !== JSON.stringify(after[k]))
         .map((k) => ({ field: k, before: before?.[k], after: after[k] }));
       return {
@@ -185,6 +187,16 @@ export class PublishingService {
     return this.mutex.run(async () => {
       if (!this.client.configured) {
         throw new AppError(503, 'GITHUB_NOT_CONFIGURED', 'GITHUB_TOKEN is not configured on the server');
+      }
+      if (!this.catalog.buildOutput().changed) throw badRequest('There are no changes to publish');
+      // Best effort: a playlist without a short link gets one in this publication; failures never block it.
+      const links = await this.shortLinks?.ensure(user);
+      if (links?.failed.length) {
+        this.notifications.push({
+          level: 'warning',
+          title: 'Short links not created',
+          message: `${links.failed.map((f) => f.id).join(', ')}: ${links.failed[0].error}. They will be retried at the next publication.`,
+        });
       }
       const s = this.catalog.state();
       const out = this.catalog.buildOutput(s);

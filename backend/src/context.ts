@@ -8,6 +8,7 @@ import type { MonitoringService } from './modules/monitoring/monitoring.service.
 import type { Notifications } from './modules/notifications/notifications.js';
 import type { PublishingService } from './modules/publishing/publishing.service.js';
 import type { SettingsService } from './modules/settings/settings.service.js';
+import type { ShortLinkService } from './modules/shortlinks/shortLinks.service.js';
 
 export interface Ctx {
   config: Config;
@@ -21,4 +22,5 @@ export interface Ctx {
   publishing: PublishingService;
   monitoring: MonitoringService;
   settings: SettingsService;
+  shortLinks: ShortLinkService;
 }

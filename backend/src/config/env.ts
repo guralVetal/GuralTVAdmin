@@ -34,6 +34,8 @@ const schema = z.object({
   PLAYER_PROXY_MAX_STREAMS: z.coerce.number().int().min(1).max(200).default(24),
   /** Comma-separated Radio Browser API origins; empty = discover them via DNS (recommended). */
   RADIO_BROWSER_SERVERS: z.string().optional().default(''),
+  /** Short links to playlist URLs written to manifest.json (`shortUrl`): isgd or none. */
+  SHORTLINK_PROVIDER: z.enum(['isgd', 'none']).default('isgd'),
 });
 
 export type Config = ReturnType<typeof loadConfig>;
@@ -88,6 +90,9 @@ export function loadConfig(rawEnv: NodeJS.ProcessEnv = process.env) {
     player: {
       proxy: e.PLAYER_PROXY,
       maxStreams: e.PLAYER_PROXY_MAX_STREAMS,
+    },
+    shortLinks: {
+      provider: e.SHORTLINK_PROVIDER,
     },
     radioBrowser: {
       servers: e.RADIO_BROWSER_SERVERS.split(',').map((s) => s.trim().replace(/\/+$/, '')).filter(Boolean),

@@ -91,6 +91,8 @@ export interface PlaylistOverview {
   description: string | null;
   type: PlaylistType;
   url: string;
+  /** Short link to `url` (manifest.json `shortUrl`), null until created. */
+  shortUrl: string | null;
   path: string;
   epgUrl: string | null;
   enabled: boolean;

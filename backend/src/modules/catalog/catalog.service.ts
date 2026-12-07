@@ -28,6 +28,9 @@ import {
   type PlaylistDoc,
 } from './model.js';
 
+/** Manifest playlist fields the admin edits (merged on rebase, listed in the publication preview). */
+export const PLAYLIST_META_KEYS = ['name', 'description', 'enabled', 'type', 'epgUrl', 'shortUrl'] as const;
+
 export interface OutputFile {
   playlistId: string;
   path: string;
@@ -220,7 +223,7 @@ export class CatalogService {
         continue;
       }
       if (!remoteP) continue;
-      for (const key of ['name', 'description', 'enabled', 'type', 'epgUrl'] as const) {
+      for (const key of PLAYLIST_META_KEYS) {
         if (JSON.stringify(draftP[key]) !== JSON.stringify(baseP[key])) (remoteP as Record<string, unknown>)[key] = draftP[key];
       }
     }
@@ -665,6 +668,17 @@ export class CatalogService {
       const action = patch.enabled !== undefined && patch.enabled !== before.enabled ? (patch.enabled ? 'playlist.enabled' : 'playlist.disabled') : 'playlist.updated';
       this.audit.record({ user, action, targetType: 'playlist', targetId: id, targetName: p.name, playlistId: id, before, after: patch });
       return p;
+    });
+  }
+
+  /** Sets the short link if the playlist still has this URL and no short link yet; false otherwise. */
+  setShortUrl(user: string, id: string, forUrl: string, shortUrl: string): boolean {
+    return this.mutate((s) => {
+      const p = s.manifest.playlists.find((x) => x.id === id);
+      if (!p || p.url !== forUrl || p.shortUrl) return false;
+      p.shortUrl = shortUrl;
+      this.audit.record({ user, action: 'playlist.short_link', targetType: 'playlist', targetId: id, targetName: p.name, playlistId: id, message: `Short link ${shortUrl}`, after: { shortUrl } });
+      return true;
     });
   }
 

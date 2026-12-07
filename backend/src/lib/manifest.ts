@@ -12,6 +12,8 @@ export interface ManifestPlaylist {
   enabled: boolean;
   sha256: string;
   epgUrl?: string;
+  /** Optional short link to `url` for typing on other devices; the Android app ignores it. */
+  shortUrl?: string;
   [extra: string]: unknown;
 }
 

@@ -33,6 +33,7 @@ Repository analysis and design decisions: [`docs/IMPLEMENTATION_PLAN.md`](docs/I
 - A **disabled channel** stays in the M3U file as `#GURALTV-DISABLED …` comment lines. The app and the CI ignore `#` lines, so the state lives in the repository, not in the admin.
 - The app keys favorites by its `StableKey`: `tvg-id`, otherwise the normalised name. The admin shows this key, keeps `tvg-id` when you edit, suggests a `tvg-id` for new channels, and warns before a change that would make users lose favorites.
 - Disabling a playlist sets `enabled: false`; the app then removes it from devices. Playlists are never deleted and their ids are never reused.
+- Each playlist gets a **short link** (`https://is.gd/gtv_<id>`) for typing on TVs and other IPTV players, shown with a copy button and a QR code on the Playlists page. It redirects to the branch URL, so it always serves the latest version and is created only once. It is stored as an optional `shortUrl` field in `manifest.json` (the app ignores unknown keys). It is created with a new playlist or at the next publication, and *Create short links* adds any that are missing. If is.gd is unavailable, publishing goes ahead anyway and the link is retried next time. Set `SHORTLINK_PROVIDER=none` to turn this off.
 - raw.githubusercontent.com caches files for a few minutes. Right after a publication, an app may briefly see a new manifest with an old file. It rejects the checksum mismatch, keeps its current copy and retries later. This is existing app behaviour.
 
 ## Architecture

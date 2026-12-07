@@ -81,6 +81,7 @@ export function playlistRoutes(ctx: Ctx, fetcher: typeof fetchText = fetchText) 
       description: p.description ?? null,
       type: playlistType(p),
       url: p.url,
+      shortUrl: p.shortUrl ?? null,
       path: file.path,
       epgUrl: p.epgUrl ?? null,
       enabled: p.enabled,
@@ -102,10 +103,17 @@ export function playlistRoutes(ctx: Ctx, fetcher: typeof fetchText = fetchText) 
 
   r.get('/', h(async (_req, res) => {
     const ids = ctx.catalog.state().manifest.playlists.map((p) => p.id);
-    res.json({ items: await Promise.all(ids.map(overview)) });
+    res.json({ items: await Promise.all(ids.map(overview)), shortLinks: { enabled: ctx.shortLinks.enabled, provider: ctx.shortLinks.providerName } });
   }));
 
-  r.post('/', (req, res) => {
+  /** Creates the missing short links (a draft change of manifest.json, published with the catalog). */
+  r.post('/short-links', h(async (req, res) => {
+    const b = parse(z.object({ ids: z.array(z.string().min(1)).max(500).optional() }), req.body ?? {});
+    if (!ctx.shortLinks.enabled) throw badRequest('Short links are disabled (SHORTLINK_PROVIDER=none)');
+    res.json(await ctx.shortLinks.ensure(user(req), b.ids));
+  }));
+
+  r.post('/', h(async (req, res) => {
     const b = parse(
       z.object({
         id: z.string().regex(/^[a-z0-9][a-z0-9-]{1,48}$/, 'Use 2-49 lowercase letters, digits and dashes'),
@@ -115,8 +123,11 @@ export function playlistRoutes(ctx: Ctx, fetcher: typeof fetchText = fetchText) 
       }),
       req.body,
     );
-    res.status(201).json(ctx.catalog.createPlaylist(user(req), b));
-  });
+    const created = ctx.catalog.createPlaylist(user(req), b);
+    // Best effort; a playlist left without one gets it at publication.
+    await ctx.shortLinks.ensure(user(req), [created.id]);
+    res.status(201).json(ctx.catalog.playlistMeta(created.id));
+  }));
 
   r.get('/:id', h(async (req, res) => {
     const id = String(req.params.id);

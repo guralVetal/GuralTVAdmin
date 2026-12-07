@@ -52,11 +52,16 @@ export function useCategories(type?: ContentType) {
   });
 }
 
+type PlaylistList = { items: PlaylistOverview[]; shortLinks: { enabled: boolean; provider: string | null } };
+const fetchPlaylists = async () => (await api.get<PlaylistList>('/playlists')).data;
+
 export function usePlaylists() {
-  return useQuery({
-    queryKey: ['playlists'],
-    queryFn: async () => (await api.get<{ items: PlaylistOverview[] }>('/playlists')).data.items,
-  });
+  return useQuery({ queryKey: ['playlists'], queryFn: fetchPlaylists, select: (d) => d.items });
+}
+
+/** Whether the server creates short links (SHORTLINK_PROVIDER), from the same request as usePlaylists. */
+export function useShortLinkSettings() {
+  return useQuery({ queryKey: ['playlists'], queryFn: fetchPlaylists, select: (d) => d.shortLinks });
 }
 
 export function useGithubStatus() {

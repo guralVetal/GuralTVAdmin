@@ -25,14 +25,22 @@ import { searchRoutes } from './modules/search.routes.js';
 import { settingsRoutes } from './modules/settings/settings.routes.js';
 import { SettingsService } from './modules/settings/settings.service.js';
 import type { checkStream } from './modules/monitoring/checker.js';
+import { createShortLinkProvider, type ShortLinkProvider } from './lib/shortLinks.js';
+import { ShortLinkService } from './modules/shortlinks/shortLinks.service.js';
 
-export function createContext(config: Config, client: CatalogRepoClient, checker?: typeof checkStream): Ctx {
+export function createContext(
+  config: Config,
+  client: CatalogRepoClient,
+  checker?: typeof checkStream,
+  shortLinkProvider: ShortLinkProvider | null = createShortLinkProvider(config.shortLinks.provider),
+): Ctx {
   const audit = new AuditLog(config.dataDir);
   const notifications = new Notifications(config.dataDir);
   const settings = new SettingsService(config.dataDir);
   const catalog = new CatalogService(config.dataDir, client, audit, config.github.rawPrefix);
   const categories = new CategoriesService(config.dataDir, catalog, audit);
-  const publishing = new PublishingService(config.dataDir, catalog, client, audit, notifications);
+  const shortLinks = new ShortLinkService(catalog, shortLinkProvider);
+  const publishing = new PublishingService(config.dataDir, catalog, client, audit, notifications, shortLinks);
   const monitoring = new MonitoringService(config.dataDir, catalog, settings, notifications, config.monitor.allowPrivateNetworks, checker);
   return {
     config,
@@ -46,6 +54,7 @@ export function createContext(config: Config, client: CatalogRepoClient, checker
     categories,
     publishing,
     monitoring,
+    shortLinks,
   };
 }
 
