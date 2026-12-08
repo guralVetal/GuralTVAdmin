@@ -20,6 +20,39 @@ const PROBE_BYTES = 16 * 1024;
 
 const upstreamError = (message: string, status = 502) => new AppError(status, 'UPSTREAM_ERROR', message);
 
+/** Host and path of a stream URL for the logs: the query often carries a subscription token. */
+function logUrl(url: string): string {
+  try {
+    const u = new URL(url);
+    return `${u.protocol}//${u.host}${u.pathname}`;
+  } catch {
+    return '(invalid url)';
+  }
+}
+
+/**
+ * Status the proxy answers with when the stream server answered `code`: an upstream 4xx/5xx is
+ * passed through (the player then shows the real reason, e.g. 403 = access denied by the
+ * provider); anything else becomes 502.
+ */
+export function proxiedErrorStatus(code: number): number {
+  return code >= 400 && code <= 599 ? code : 502;
+}
+
+const UPSTREAM_HINTS: Record<number, string> = {
+  401: 'the stream requires authorization',
+  403: 'access denied by the provider: expired token, too many connections for the subscription, or an IP/region block',
+  404: 'the stream does not exist (any more) on the server',
+  410: 'the stream was removed from the server',
+  429: 'the provider limits the number of requests',
+  451: 'unavailable in this region',
+};
+
+export function upstreamStatusMessage(code: number): string {
+  const hint = UPSTREAM_HINTS[code] ?? (code >= 500 ? 'the stream server has a problem' : null);
+  return `The stream server answered HTTP ${code}${hint ? ` (${hint})` : ''}`;
+}
+
 function describe(e: unknown): string {
   if (e instanceof UpstreamTimeoutError) return 'The stream server did not answer in time';
   if (e instanceof BlockedUrlError) return e.message;
@@ -108,7 +141,7 @@ export function playerRoutes(ctx: Ctx) {
         contentType,
         httpCode: code,
         finalUrl,
-        error: !ok ? `The stream server answered HTTP ${code}` : html ? 'The link returns a web page, not a stream' : kind === 'dash' ? 'MPEG-DASH streams are not supported by the browser player' : null,
+        error: !ok ? upstreamStatusMessage(code) : html ? 'The link returns a web page, not a stream' : kind === 'dash' ? 'MPEG-DASH streams are not supported by the browser player' : null,
       });
     } catch (e) {
       res.json({ ...base, playable: false, kind: detectKind(null, Buffer.alloc(0), entry.url), contentType: null, error: describe(e) });
@@ -116,6 +149,11 @@ export function playerRoutes(ctx: Ctx) {
   }));
 
   async function proxy(req: Request, res: Response, uid: string, url: string, headers: Record<string, string>) {
+    const fail = (message: string, status = 502, upstreamStatus?: number) => {
+      logger.warn('player upstream error', { uid, url: logUrl(url), status, upstreamStatus, message });
+      if (upstreamStatus) res.setHeader('X-Upstream-Status', String(upstreamStatus));
+      return upstreamError(message, status);
+    };
     if (!ctx.config.player.proxy) throw new AppError(403, 'PLAYER_PROXY_DISABLED', 'Playback through the server is disabled (PLAYER_PROXY=false)');
     if (active >= ctx.config.player.maxStreams) throw new AppError(429, 'TOO_MANY_STREAMS', 'Too many streams are being played through the server');
     active++;
@@ -140,16 +178,16 @@ export function playerRoutes(ctx: Ctx) {
       try {
         ({ res: up, finalUrl } = await openSafe(url, { headers: { Accept: '*/*', 'Icy-MetaData': '0', ...headers, ...range }, allowPrivate: ctx.config.monitor.allowPrivateNetworks, timeoutMs: CONNECT_TIMEOUT_MS, signal: ac.signal }));
       } catch (e) {
-        throw upstreamError(describe(e), e instanceof BlockedUrlError ? 403 : 502);
+        throw fail(describe(e), e instanceof BlockedUrlError ? 403 : 502);
       }
       const code = up.statusCode ?? 0;
       const contentType = String(up.headers['content-type'] ?? '') || null;
       if (code < 200 || code >= 300) {
         up.destroy();
-        throw upstreamError(`The stream server answered HTTP ${code}`);
+        throw fail(upstreamStatusMessage(code), proxiedErrorStatus(code), code);
       }
       const first = await firstChunk(up, IDLE_TIMEOUT_MS).catch((e) => {
-        throw upstreamError(describe(e));
+        throw fail(describe(e));
       });
 
       // HLS playlist: rewrite its URIs so segments and variants also go through this proxy.
@@ -157,7 +195,7 @@ export function playerRoutes(ctx: Ctx) {
         const reading = readLimited(up, MAX_PLAYLIST_BYTES, IDLE_TIMEOUT_MS); // attach before resuming
         up.resume();
         const rest = await reading;
-        if (rest.truncated) throw upstreamError('The playlist is too large');
+        if (rest.truncated) throw fail('The playlist is too large');
         const text = Buffer.concat([first, rest.body]).toString('utf8');
         res.status(200);
         res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
@@ -167,7 +205,7 @@ export function playerRoutes(ctx: Ctx) {
       }
       if (/text\/html/i.test(contentType ?? '')) {
         up.destroy();
-        throw upstreamError('The stream server returned a web page instead of a stream');
+        throw fail('The stream server returned a web page instead of a stream');
       }
 
       // Media bytes: stream them through, never buffering the whole response.

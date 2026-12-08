@@ -111,6 +111,10 @@ function CategoryTable({ kind }: { kind: ContentType }) {
   const [deleting, setDeleting] = useState<Category | null>(null);
   const reorder = useAction((ids: string[]) => api.post('/categories/reorder', { type: kind, ids }));
   const del = useAction((id: string) => api.delete(`/categories/${id}`), 'Category deleted');
+  const fixUncategorized = useAction(
+    () => api.post<{ changed: number; category: string }>('/categories/uncategorized/assign', { type: kind }).then((r) => r.data),
+    (r) => `${r.changed} entries moved to "${r.category}"`,
+  );
   const items = data?.items ?? [];
 
   const move = (i: number, d: -1 | 1) => {
@@ -139,6 +143,21 @@ function CategoryTable({ kind }: { kind: ContentType }) {
         {data && data.uncategorized[kind] > 0 && (
           <Button type="link" onClick={() => nav(`/${kind === 'RADIO' ? 'radio' : 'channels'}?category=__none__`)}>
             {data.uncategorized[kind]} entries without category
+          </Button>
+        )}
+        {data && data.uncategorized[kind] > 0 && (
+          <Button
+            loading={fixUncategorized.isPending}
+            onClick={() =>
+              modal.confirm({
+                title: `Move ${data.uncategorized[kind]} entries without category to "Інше"?`,
+                content: 'The change goes to the draft; it reaches the app with the next publication.',
+                okText: 'Move',
+                onOk: () => fixUncategorized.mutateAsync(undefined),
+              })
+            }
+          >
+            Move them to "Інше"
           </Button>
         )}
       </div>

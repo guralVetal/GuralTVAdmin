@@ -48,6 +48,7 @@ beforeAll(async () => {
       });
       return;
     }
+    if (u === '/forbidden.m3u8') return void res.writeHead(403, { 'content-type': 'text/html' }).end('<!doctype html>denied');
     if (u === '/page') return void res.writeHead(200, { 'content-type': 'text/html' }).end('<!doctype html><script>alert(1)</script>');
     res.writeHead(404).end();
   });
@@ -135,7 +136,17 @@ describe('in-browser player', () => {
     expect(res.body.error.message).toMatch(/web page/);
   });
 
-  it('blocks private addresses unless explicitly allowed (SSRF)', async () => {
+  it('passes the stream server error status through with the reason', async () => {
+    const { api, agent } = await withChannel();
+    const ch = await api.post('/api/channels', { playlistId: 'default-tv', name: 'Denied TV', tvgId: 'DeniedTV.ua', url: `${base}/forbidden.m3u8`, group: 'Test' }).expect(201);
+    expect((await api.get(`/api/play/${ch.body.uid}/info`).expect(200)).body.error).toMatch(/HTTP 403 \(access denied/);
+    const res = await agent.get(`/api/play/${ch.body.uid}/stream`).expect(403);
+    expect(res.headers['x-upstream-status']).toBe('403');
+    expect(res.body.error.code).toBe('UPSTREAM_ERROR');
+    expect(res.body.error.message).toMatch(/HTTP 403 \(access denied/);
+  });
+
+    it('blocks private addresses unless explicitly allowed (SSRF)', async () => {
     const { api, uid } = await withChannel({});
     expect((await api.get(`/api/play/${uid}/info`).expect(200)).body.error).toMatch(/not allowed|private/);
     await api.get(`/api/play/${uid}/stream`).expect(403);

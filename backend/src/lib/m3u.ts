@@ -109,6 +109,9 @@ interface Pending {
   line: number;
 }
 
+/** Category given to entries that have none (imports, bulk fix of uncategorized entries). */
+export const DEFAULT_CATEGORY = 'Інше';
+
 export function parseM3u(input: string): M3uDocument {
   const text = input.startsWith(BOM) ? input.slice(1) : input;
   const lines = text.split(/\r?\n/);

@@ -25,6 +25,24 @@ function mediaErrorText(err: MediaError | null): string {
   }
 }
 
+/** Why an HTTP status stops playback (from the stream server, or relayed by the admin proxy). */
+const HTTP_HINTS: Record<number, string> = {
+  401: 'the stream requires authorization',
+  403: 'access denied by the provider: expired token, too many connections for the subscription, or an IP/region block',
+  404: 'the stream does not exist (any more) on the server',
+  410: 'the stream was removed from the server',
+  429: 'too many requests or streams',
+  451: 'unavailable in this region',
+  502: 'the stream server could not be reached or returned an invalid answer',
+  503: 'the stream server is overloaded or down',
+  504: 'the stream server did not answer in time',
+};
+
+export function httpErrorText(code: number, what: string): string {
+  const hint = HTTP_HINTS[code] ?? (code >= 500 ? 'the stream server has a problem' : null);
+  return `HTTP ${code} while loading ${what}${hint ? `: ${hint}` : ''}`;
+}
+
 export function guessKind(url: string): MediaKind {
   if (/\.m3u8?(\?|$)/i.test(url)) return 'hls';
   if (/\.mpd(\?|$)/i.test(url)) return 'dash';
@@ -80,7 +98,7 @@ export async function attachStream(el: HTMLMediaElement, src: string, kind: Medi
         }
         ev.onError(
           code
-            ? `HTTP ${code} while loading ${d.details.includes('manifest') || d.details.includes('level') ? 'the playlist' : 'a segment'}`
+            ? httpErrorText(code, d.details.includes('manifest') || d.details.includes('level') ? 'the playlist' : 'a segment')
             : d.type === Hls.ErrorTypes.NETWORK_ERROR
               ? 'The stream server refused the request from the browser (network or CORS error)'
               : `Playback error (${d.details})`,

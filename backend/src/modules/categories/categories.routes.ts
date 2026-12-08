@@ -36,6 +36,11 @@ export function categoryRoutes(ctx: Ctx) {
     ctx.categories.remove(user(req), String(req.params.id), { reassignTo: q.reassignTo, force: q.force === 'true' });
     res.status(204).end();
   });
+  // Registered before '/:id/assign', which would take "uncategorized" for an id.
+  r.post('/uncategorized/assign', (req, res) => {
+    const b = parse(z.object({ type }), req.body);
+    res.json(ctx.categories.assignUncategorized(user(req), b.type));
+  });
   r.post('/:id/assign', (req, res) => {
     const { uids } = parse(z.object({ uids: z.array(z.string()).min(1).max(5000) }), req.body);
     res.json(ctx.categories.assign(user(req), String(req.params.id), uids));

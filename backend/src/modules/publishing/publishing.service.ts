@@ -24,6 +24,23 @@ export interface Publication {
   error?: string;
 }
 
+type WarningKind = 'noCategory' | 'badLogo' | 'plainHttp' | 'duplicateUrl' | 'identity';
+
+/** Entry warnings: the text for one entry and for a group of `n` entries of one playlist. */
+const WARNINGS: Record<WarningKind, { one: (item: string) => string; many: (n: number) => string }> = {
+  noCategory: { one: (n) => `"${n}" has no category`, many: (n) => `${n} entries have no category` },
+  badLogo: { one: (n) => `"${n}" has a logo URL the app will ignore`, many: (n) => `${n} entries have a logo URL the app will ignore` },
+  plainHttp: {
+    one: (n) => `"${n}" uses plain HTTP (the app allows it, but the stream is unencrypted and some networks block it)`,
+    many: (n) => `${n} entries use plain HTTP (the app allows it, but the streams are unencrypted and some networks block them)`,
+  },
+  duplicateUrl: { one: (d) => `same stream URL: ${d}`, many: (n) => `${n} entries duplicate the stream URL of another entry` },
+  identity: { one: (d) => `app identity changes ${d}; users lose it from favorites`, many: (n) => `${n} entries change their app identity; users lose them from favorites` },
+};
+
+/** Entry names listed under a grouped warning (the count is always exact). */
+const MAX_WARNING_ITEMS = 300;
+
 export interface ValidationResult {
   valid: boolean;
   errors: ValidationIssue[];
@@ -65,7 +82,13 @@ export class PublishingService {
     return this.log.get().find((p) => p.status === 'success');
   }
 
-  validate(out: CatalogOutput = this.catalog.buildOutput()): ValidationResult {
+  /**
+   * Validates the draft. Errors always cover the whole catalog (they block the publication).
+   * Entry warnings cover only the entries added or changed since the last publication, unless
+   * `scope` is 'all'; identical warnings of one playlist are grouped into one issue.
+   */
+  validate(out: CatalogOutput = this.catalog.buildOutput(), opts: { scope?: 'changes' | 'all' } = {}): ValidationResult {
+    const onlyChanges = (opts.scope ?? 'changes') === 'changes';
     const issues: ValidationIssue[] = [...validateManifest(out.manifest, this.catalog.rawPrefix)];
     for (const f of out.files) {
       try {
@@ -83,25 +106,44 @@ export class PublishingService {
       const baseViews = new Map(
         (s.baseDocs[p.id]?.entries ?? []).map((e, i) => [e.uid, toView(e, i, p, null)] as const),
       );
-      const urls = new Map<string, string>();
+      const fresh = (v: EntryView) => {
+        if (!onlyChanges) return true;
+        const b = baseViews.get(v.uid);
+        return !b || diffViews(b, v).length > 0;
+      };
+      const found = new Map<WarningKind, string[]>();
+      const add = (k: WarningKind, item: string) => found.set(k, [...(found.get(k) ?? []), item]);
+      const urls = new Map<string, { name: string; fresh: boolean }>();
       const keys = new Map<string, string>();
       for (const v of views) {
         if (v.disabled) continue;
         const where = `${p.id}: "${v.name}"`;
-        if (!v.group) issues.push({ level: 'warning', playlistId: p.id, message: `${where} has no category` });
-        if (v.logo && !isHttpUrl(v.logo)) issues.push({ level: 'warning', playlistId: p.id, message: `${where} has a logo URL the app will ignore` });
-        if (v.url.startsWith('http://')) issues.push({ level: 'warning', playlistId: p.id, message: `${where} uses plain HTTP (the app allows it, but the stream is unencrypted and some networks block it)` });
+        const isFresh = fresh(v);
+        if (isFresh) {
+          if (!v.group) add('noCategory', v.name);
+          if (v.logo && !isHttpUrl(v.logo)) add('badLogo', v.name);
+          if (v.url.startsWith('http://')) add('plainHttp', v.name);
+        }
         const u = v.url.toLowerCase();
-        if (urls.has(u)) issues.push({ level: 'warning', playlistId: p.id, message: `${where} duplicates the stream URL of "${urls.get(u)}"` });
-        urls.set(u, v.name);
+        const first = urls.get(u);
+        if (first && (isFresh || first.fresh)) add('duplicateUrl', `"${v.name}" = "${first.name}"`);
+        if (!first) urls.set(u, { name: v.name, fresh: isFresh });
         if (keys.has(v.stableKey)) {
           issues.push({ level: 'error', playlistId: p.id, message: `${where} has the same identity (${v.stableKey}) as "${keys.get(v.stableKey)}"; favorites would collide` });
         }
         keys.set(v.stableKey, v.name);
         const before = baseViews.get(v.uid);
-        if (before && before.stableKey !== v.stableKey) {
-          issues.push({ level: 'warning', playlistId: p.id, message: `${where}: app identity changes ${before.stableKey} → ${v.stableKey}; users lose it from favorites` });
-        }
+        if (before && before.stableKey !== v.stableKey) add('identity', `"${v.name}": ${before.stableKey} → ${v.stableKey}`);
+      }
+      for (const [k, items] of found) {
+        const text = WARNINGS[k];
+        issues.push({
+          level: 'warning',
+          playlistId: p.id,
+          message: items.length === 1 ? `${p.id}: ${text.one(items[0])}` : `${p.id}: ${text.many(items.length)}`,
+          count: items.length,
+          ...(items.length > 1 ? { items: items.slice(0, MAX_WARNING_ITEMS) } : {}),
+        });
       }
     }
     return {

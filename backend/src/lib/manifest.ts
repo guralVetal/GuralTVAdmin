@@ -67,6 +67,10 @@ export interface ValidationIssue {
   level: 'error' | 'warning';
   playlistId?: string;
   message: string;
+  /** Number of entries a grouped warning stands for (1 when absent). */
+  count?: number;
+  /** Entries of a grouped warning (at most a few hundred; `count` is exact). */
+  items?: string[];
 }
 
 /** Port of `validate_m3u` from tools/update_manifest.py. Returns stream count or throws. */

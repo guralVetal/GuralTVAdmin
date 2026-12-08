@@ -167,6 +167,10 @@ export interface ValidationIssue {
   level: 'error' | 'warning';
   playlistId?: string;
   message: string;
+  /** Number of entries a grouped warning stands for (1 when absent). */
+  count?: number;
+  /** Entries of a grouped warning (may be shorter than `count`). */
+  items?: string[];
 }
 
 export interface ValidationResult {

@@ -2,6 +2,7 @@ import { Alert, App, Badge, Button, Card, Dropdown, Form, Input, Modal, Select, 
 import { CheckCircle2, Download, ExternalLink, Link2, ListMusic, MoreHorizontal, Pencil, Plus, QrCode, Radio as RadioIcon, RefreshCw, Upload } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
+import { IssueList } from '../../components/IssueList';
 import { PageHeader } from '../../components/PageHeader';
 import { PendingBanner } from '../../components/PendingBanner';
 import { createShortLinks, ShortLink, shortLinkMessage } from '../../components/ShortLink';
@@ -91,13 +92,7 @@ export function showValidation(modal: ReturnType<typeof App.useApp>['modal'], v:
   modal[v.valid ? (v.warnings.length ? 'warning' : 'success') : 'error']({
     title: v.valid ? `${name}: validation passed` : `${name}: validation failed`,
     width: 640,
-    content: (
-      <ul className="issue-list">
-        {v.errors.map((e, i) => <li key={`e${i}`} className="err">{e.message}</li>)}
-        {v.warnings.map((e, i) => <li key={`w${i}`} className="warn">{e.message}</li>)}
-        {!v.errors.length && !v.warnings.length && <li>No issues. The catalog CI rules (update_manifest.py) are satisfied.</li>}
-      </ul>
-    ),
+    content: <IssueList v={v} empty="No issues. The catalog CI rules (update_manifest.py) are satisfied." />,
   });
 }
 

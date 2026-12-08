@@ -2,7 +2,7 @@ import express, { Router } from 'express';
 import { z } from 'zod';
 import { classify, stableKey } from '../../lib/classify.js';
 import { badRequest } from '../../lib/errors.js';
-import { CATALOG_STREAM_SCHEMES, entryGroup, entryLogo, parseM3u, urlScheme } from '../../lib/m3u.js';
+import { CATALOG_STREAM_SCHEMES, DEFAULT_CATEGORY, entryGroup, entryLogo, parseM3u, urlScheme } from '../../lib/m3u.js';
 import type { Ctx } from '../../context.js';
 import { h, parse, user } from '../../middleware/http.js';
 import { JsonStore } from '../../lib/store.js';
@@ -166,7 +166,7 @@ export function playlistRoutes(ctx: Ctx, fetcher: typeof fetchText = fetchText) 
   r.post('/:id/validate', (req, res) => {
     const id = String(req.params.id);
     ctx.catalog.playlistMeta(id);
-    const v = ctx.publishing.validate();
+    const v = ctx.publishing.validate(undefined, { scope: 'all' });
     const only = (l: typeof v.errors) => l.filter((i) => !i.playlistId || i.playlistId === id);
     const errors = only(v.errors);
     res.json({ valid: errors.length === 0, errors, warnings: only(v.warnings) });
@@ -179,6 +179,8 @@ export function playlistRoutes(ctx: Ctx, fetcher: typeof fetchText = fetchText) 
     const meta = ctx.catalog.playlistMeta(playlistId);
     const pType = playlistType(meta);
     const doc = parseM3u(content);
+    // Entries without a category land in the default one instead of being published uncategorized.
+    doc.entries = doc.entries.map((e) => (entryGroup(e) ? e : applyFields({ ...e, uid: '' } as CatalogEntry, { group: DEFAULT_CATEGORY })));
     const seenUrls = new Map<string, number>();
     const seenKeys = new Map<string, number>();
     const entries = doc.entries.map((e, index) => {

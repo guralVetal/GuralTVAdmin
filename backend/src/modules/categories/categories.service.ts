@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { ContentType } from '../../lib/classify.js';
+import { DEFAULT_CATEGORY } from '../../lib/m3u.js';
 import { badRequest, conflict, notFound } from '../../lib/errors.js';
 import { JsonStore } from '../../lib/store.js';
 import type { CatalogService } from '../catalog/catalog.service.js';
@@ -142,6 +143,16 @@ export class CategoriesService {
     for (const c of reg) if (c.type === type && pos.has(c.id)) c.order = pos.get(c.id)!;
     this.store.set(reg);
     this.audit.record({ user, action: 'category.reordered', targetType: 'category', status: 'info', after: { type } });
+  }
+
+  /** Moves every entry of `type` without a category to the default category ("Інше"). */
+  assignUncategorized(user: string, type: ContentType) {
+    const changed = this.catalog.setGroup((e) => !e.group && e.type === type, DEFAULT_CATEGORY);
+    const c = this.sync().find((x) => x.type === type && x.name === DEFAULT_CATEGORY);
+    if (changed) {
+      this.audit.record({ user, action: 'category.assigned', targetType: 'category', targetId: c?.id, targetName: DEFAULT_CATEGORY, after: { uncategorized: changed } });
+    }
+    return { changed, category: DEFAULT_CATEGORY };
   }
 
   assign(user: string, id: string, uids: string[]) {

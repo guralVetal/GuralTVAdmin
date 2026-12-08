@@ -1,5 +1,6 @@
 import { promises as dns } from 'node:dns';
 import { z } from 'zod';
+import { DEFAULT_CATEGORY } from './m3u.js';
 
 /**
  * Radio Browser (https://www.radio-browser.info) client: turns a preset ("Ukrainian" / "English-language")
@@ -119,7 +120,7 @@ const CATEGORY_RULES: [string, RegExp][] = [
   ['Українська', words('україномовне', 'ukrainian music', 'українська музика', 'народне')],
   ['Регіональні', words('regional radio', 'regional', 'local')],
 ];
-export const RB_FALLBACK_CATEGORY = 'Інше';
+export const RB_FALLBACK_CATEGORY = DEFAULT_CATEGORY;
 
 export function categoryForStation(tags: string | undefined, name = ''): string {
   const list = (tags ?? '').split(',').map((t) => t.trim()).filter(Boolean);

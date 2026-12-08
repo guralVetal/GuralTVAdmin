@@ -3,6 +3,7 @@ import { Alert, App, Badge, Button, Card, Checkbox, Col, Collapse, Descriptions,
 import { CheckCircle2, CloudUpload, Eye, GitBranch, GitCommit, RefreshCw, ShieldCheck, Undo2 } from 'lucide-react';
 import { useState } from 'react';
 import { DiffView } from '../../components/DiffView';
+import { IssueList, warningCount } from '../../components/IssueList';
 import { PageHeader } from '../../components/PageHeader';
 import { useGithubStatus, useInvalidateCatalog } from '../../hooks/queries';
 import { api, errorCode, errorDetails, errorMessage } from '../../services/api';
@@ -14,14 +15,10 @@ function ValidationPanel({ v }: { v: ValidationResult }) {
     <Alert
       type={v.valid ? (v.warnings.length ? 'warning' : 'success') : 'error'}
       showIcon
-      message={v.valid ? `Validation passed${v.warnings.length ? ` with ${v.warnings.length} warning(s)` : ''}` : `Validation failed: ${v.errors.length} error(s)`}
+      message={v.valid ? `Validation passed${v.warnings.length ? ` with ${warningCount(v)} warning(s) in the changed entries` : ''}` : `Validation failed: ${v.errors.length} error(s)`}
       description={
         v.errors.length || v.warnings.length ? (
-          <ul className="issue-list">
-            {v.errors.map((e, i) => <li key={`e${i}`} className="err">{e.message}</li>)}
-            {v.warnings.slice(0, 30).map((e, i) => <li key={`w${i}`} className="warn">{e.message}</li>)}
-            {v.warnings.length > 30 && <li>… {v.warnings.length - 30} more warnings</li>}
-          </ul>
+          <IssueList v={v} maxWarnings={50} />
         ) : (
           'manifest.json, playlist headers, stream URL schemes, checksums and versions satisfy the catalog CI (tools/update_manifest.py) and the Android manifest parser.'
         )
@@ -347,7 +344,7 @@ export function PublishingPage() {
               Catalog version v{preview.catalogVersionBefore} → <b>v{preview.catalogVersionAfter}</b>.{' '}
               {preview.playlists.filter((p) => p.contentChanged).map((p) => `${p.id} v${p.versionBefore ?? 0} → v${p.versionAfter}`).join(', ')}
             </Typography.Paragraph>
-            {preview.validation.warnings.length > 0 && <Alert type="warning" showIcon message={`${preview.validation.warnings.length} validation warning(s)`} description="Review them in the preview before publishing." />}
+            {preview.validation.warnings.length > 0 && <Alert type="warning" showIcon message={`${warningCount(preview.validation)} validation warning(s) in the changed entries`} description="Review them in the preview before publishing." />}
             <Input.TextArea rows={3} placeholder="Commit message (optional, generated if empty)" value={commitMessage} onChange={(e) => setCommitMessage(e.target.value)} maxLength={2000} />
             <Checkbox checked={reviewed} onChange={(e) => setReviewed(e.target.checked)}>I reviewed the changes; publish them to all GuralTV users</Checkbox>
           </Space>
