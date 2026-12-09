@@ -44,6 +44,8 @@ const importApply = importBase.extend({
   selected: z.array(z.number().int().min(0)).max(100000),
   confirmReplace: z.boolean().optional(),
   group: z.string().trim().max(100).refine((v) => !/["\r\n]/.test(v)).optional(),
+  /** Selected entries that match a current one by tvg-id / name but carry another URL update that entry's URL. */
+  updateUrls: z.boolean().optional(),
 });
 
 export function playlistRoutes(ctx: Ctx, fetcher: typeof fetchText = fetchText) {
@@ -207,7 +209,7 @@ export function playlistRoutes(ctx: Ctx, fetcher: typeof fetchText = fetchText) 
         valid: !issues.some((i) => i.startsWith('URL')),
         issues,
         duplicateInFile: dupInFile,
-        duplicateOf: dup ? { uid: dup.entry.uid, name: dup.entry.name, reason: dup.reason } : null,
+        duplicateOf: dup ? { uid: dup.entry.uid, name: dup.entry.name, reason: dup.reason, match: dup.match, url: dup.entry.url } : null,
       };
     });
     return { doc, entries, meta };
@@ -225,6 +227,8 @@ export function playlistRoutes(ctx: Ctx, fetcher: typeof fetchText = fetchText) 
         total: entries.length,
         valid: entries.filter((e) => e.valid).length,
         duplicates: entries.filter((e) => e.duplicateOf || e.duplicateInFile !== null).length,
+        // Same channel (tvg-id / name) with a new stream URL: can update the current entry instead of being skipped.
+        urlChanges: entries.filter((e) => e.valid && e.duplicateOf?.match === 'identity' && e.duplicateInFile === null).length,
         errors: doc.issues.length,
         currentEntries: ctx.catalog.allEntries({ playlistId: meta.id }).length,
       },
@@ -286,7 +290,7 @@ export function playlistRoutes(ctx: Ctx, fetcher: typeof fetchText = fetchText) 
     if (!picked.length) throw badRequest('No valid entries selected');
     // With an assigned category the imported entries land in it, so that is the category to replace.
     const scope = b.group ? [b.group] : (b.groups ?? []);
-    const result = ctx.catalog.importEntries(user(req), b.playlistId, picked, b.mode, scope);
+    const result = ctx.catalog.importEntries(user(req), b.playlistId, picked, b.mode, scope, { updateUrls: b.updateUrls });
     if (b.sourceUrl || b.radioBrowser) {
       const knownGroups = [...new Set(entries.map((e) => e.group ?? ''))];
       const origin: Pick<PlaylistSource, 'kind' | 'url' | 'radioBrowser'> = b.radioBrowser

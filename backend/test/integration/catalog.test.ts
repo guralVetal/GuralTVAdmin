@@ -154,6 +154,33 @@ describe('catalog management and publishing', () => {
     expect(exp.body).toBe('#EXTM3U\n#EXTINF:-1 tvg-id="New.ua" group-title="Нові",New\nhttps://new.example/a.m3u8\n');
   });
 
+  it('updates the stream URL of a channel that moved to another link instead of skipping it', async () => {
+    const { agent } = await setup();
+    const api = await login(agent);
+    const before = (await api.get('/api/channels?playlistId=default-tv').expect(200)).body.items.find((i: { name: string }) => i.name === 'Avers');
+    const content =
+      '#EXTM3U\n' +
+      '#EXTINF:-1 tvg-id="Avers.ua" group-title="Інше",Avers\n#EXTVLCOPT:http-user-agent=NewUA\n#EXTVLCOPT:http-referrer=https://avers.example/\nhttps://avers.example/moved.m3u8\n' +
+      '#EXTINF:-1 tvg-id="Avers.ua",Avers again\nhttps://avers.example/other.m3u8\n' +
+      '#EXTINF:-1 tvg-id="Avers.ua",Avers same\nhttps://avers.pp.ua/hls/efir.m3u8\n';
+    const prev = await api.post('/api/playlists/import/preview', { playlistId: 'default-tv', content }).expect(200);
+    expect(prev.body.entries[0].duplicateOf).toMatchObject({ uid: before.uid, match: 'identity', url: before.url });
+    expect(prev.body.entries[2].duplicateOf).toMatchObject({ match: 'url' });
+    expect(prev.body.summary.urlChanges).toBe(1);
+
+    // Without the flag the old behaviour stays: everything is skipped.
+    const plain = await api.post('/api/playlists/import', { playlistId: 'default-tv', content, mode: 'merge', selected: [0] }).expect(200);
+    expect(plain.body).toMatchObject({ added: 0, updated: 0, skipped: 1 });
+
+    const res = await api.post('/api/playlists/import', { playlistId: 'default-tv', content, mode: 'merge', selected: [0, 1, 2], updateUrls: true }).expect(200);
+    expect(res.body).toMatchObject({ added: 0, updated: 1, skipped: 2, removed: 0 });
+    const after = (await api.get('/api/channels?playlistId=default-tv').expect(200)).body.items.filter((i: { tvgId: string }) => i.tvgId === 'Avers.ua');
+    expect(after).toHaveLength(1);
+    expect(after[0]).toMatchObject({ uid: before.uid, url: 'https://avers.example/moved.m3u8', group: before.group, name: 'Avers' });
+    const full = await api.get(`/api/channels/${before.uid}`).expect(200);
+    expect(full.body.directives).toEqual(['#EXTVLCOPT:http-user-agent=NewUA', '#EXTVLCOPT:http-referrer=https://avers.example/']);
+  });
+
   it('detects remote changes, keeps local changes on conflict and re-applies them after refresh', async () => {
     const { agent, github } = await setup();
     const api = await login(agent);

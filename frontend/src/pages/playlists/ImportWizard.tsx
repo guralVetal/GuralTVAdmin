@@ -34,11 +34,15 @@ type Mode = 'merge' | 'replace-groups' | 'replace';
 /** '' stands for entries without a category, both here and in the API. */
 const catLabel = (key: string) => key || '(no category)';
 const isFresh = (e: ImportPreviewEntry) => e.valid && !e.duplicateOf && e.duplicateInFile === null;
+/** Same channel (tvg-id / name) as a current entry but with another stream URL: importing it updates that URL. */
+const isUrlUpdate = (e: ImportPreviewEntry) => e.valid && e.duplicateOf?.match === 'identity' && e.duplicateInFile === null;
+type ImportResult = { added: number; updated: number; skipped: number; removed: number };
 
 interface CategoryRow {
   key: string;
   total: number;
   fresh: number;
+  updates: number;
   duplicates: number;
   invalid: number;
   isNew: boolean;
@@ -76,7 +80,7 @@ export function ImportWizard({
   const [group, setGroup] = useState('');
   const [parseError, setParseError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const [result, setResult] = useState<{ added: number; skipped: number; removed: number } | null>(null);
+  const [result, setResult] = useState<ImportResult | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -115,9 +119,10 @@ export function ImportWizard({
     const map = new Map<string, CategoryRow>();
     for (const e of preview.entries) {
       const key = e.group ?? '';
-      const c = map.get(key) ?? { key, total: 0, fresh: 0, duplicates: 0, invalid: 0, isNew: !!remembered?.knownGroups && !remembered.knownGroups.includes(key) };
+      const c = map.get(key) ?? { key, total: 0, fresh: 0, updates: 0, duplicates: 0, invalid: 0, isNew: !!remembered?.knownGroups && !remembered.knownGroups.includes(key) };
       c.total++;
       if (!e.valid) c.invalid++;
+      else if (isUrlUpdate(e)) c.updates++;
       else if (e.duplicateOf || e.duplicateInFile !== null) c.duplicates++;
       else c.fresh++;
       map.set(key, c);
@@ -129,6 +134,10 @@ export function ImportWizard({
   const allGroups = categories.length > 0 && groups.length === categories.length;
   const groupSet = useMemo(() => new Set(groups), [groups]);
   const shownEntries = useMemo(() => (preview?.entries ?? []).filter((e) => groupSet.has(e.group ?? '')), [preview, groupSet]);
+  const selectedUpdates = useMemo(() => {
+    const sel = new Set(selected);
+    return (preview?.entries ?? []).filter((e) => sel.has(e.index) && isUrlUpdate(e)).length;
+  }, [preview, selected]);
   const visibleCategories = categories.filter((c) => catLabel(c.key).toLowerCase().includes(catSearch.trim().toLowerCase()));
 
   /** Categories a "replace selected categories" import clears in the target playlist. */
@@ -176,8 +185,8 @@ export function ImportWizard({
   const apply = useAction(
     () =>
       api
-        .post('/playlists/import', { playlistId, content: file!.content, filename: file!.name, mode, selected, groups, confirmReplace: mode === 'merge' ? undefined : confirmReplace, group: group || undefined, sourceUrl: file!.sourceUrl, radioBrowser: file!.rb })
-        .then((r) => r.data as { added: number; skipped: number; removed: number }),
+        .post('/playlists/import', { playlistId, content: file!.content, filename: file!.name, mode, selected, groups, updateUrls: true, confirmReplace: mode === 'merge' ? undefined : confirmReplace, group: group || undefined, sourceUrl: file!.sourceUrl, radioBrowser: file!.rb })
+        .then((r) => r.data as ImportResult),
   );
 
   const reset = () => {
@@ -225,7 +234,8 @@ export function ImportWizard({
   };
 
   const toReview = () => {
-    setSelected(shownEntries.filter(isFresh).map((e) => e.index));
+    // New entries and URL updates of channels already in the playlist are pre-selected; real duplicates are not.
+    setSelected(shownEntries.filter((e) => isFresh(e) || isUrlUpdate(e)).map((e) => e.index));
     setStep(2);
   };
 
@@ -248,6 +258,7 @@ export function ImportWizard({
     },
     { title: 'Entries', dataIndex: 'total', width: 90, align: 'right' as const },
     { title: 'To add', dataIndex: 'fresh', width: 90, align: 'right' as const, render: (v: number) => (v ? <b>{v}</b> : <span className="muted">0</span>) },
+    { title: 'URL updates', dataIndex: 'updates', width: 110, align: 'right' as const, render: (v: number) => (v ? <b>{v}</b> : <span className="muted">0</span>) },
     { title: 'Duplicates', dataIndex: 'duplicates', width: 100, align: 'right' as const, render: (v: number) => (v ? v : <span className="muted">0</span>) },
     { title: 'Invalid', dataIndex: 'invalid', width: 80, align: 'right' as const, render: (v: number) => (v ? <Typography.Text type="danger">{v}</Typography.Text> : <span className="muted">0</span>) },
   ];
@@ -264,7 +275,12 @@ export function ImportWizard({
       render: (_: unknown, e: ImportPreviewEntry) => (
         <Space size={4} wrap>
           {!e.valid && <Tag color="error">invalid</Tag>}
-          {e.duplicateOf && <Tooltip title={`Already in playlist as "${e.duplicateOf.name}" (${e.duplicateOf.reason})`}><Tag color="warning">duplicate</Tag></Tooltip>}
+          {e.duplicateOf && isUrlUpdate(e) && (
+            <Tooltip title={<>Already in playlist as "{e.duplicateOf.name}" with another stream URL. If selected, its URL is updated, together with the User-Agent / Referer the source gives for it (category, logo and other manual edits stay).<br />Current: {e.duplicateOf.url}<br />New: {e.url}</>}>
+              <Tag color="processing">URL changed</Tag>
+            </Tooltip>
+          )}
+          {e.duplicateOf && !isUrlUpdate(e) && <Tooltip title={`Already in playlist as "${e.duplicateOf.name}" (${e.duplicateOf.reason})`}><Tag color="warning">duplicate</Tag></Tooltip>}
           {e.duplicateInFile !== null && <Tooltip title={`Same as row ${e.duplicateInFile + 1}`}><Tag color="warning">repeated</Tag></Tooltip>}
           {e.issues.filter((i) => !i.startsWith('URL')).map((i) => <Tag key={i}>{i}</Tag>)}
           {e.valid && !e.duplicateOf && e.duplicateInFile === null && !e.issues.length && <Tag color="success">ok</Tag>}
@@ -431,7 +447,8 @@ export function ImportWizard({
           <Space wrap style={{ marginBottom: 12 }}>
             <Tag>{shownEntries.length} entries{allGroups ? '' : ` in ${groups.length} categories`}</Tag>
             <Tag color="success">{shownEntries.filter((e) => e.valid).length} valid</Tag>
-            <Tag color="warning">{shownEntries.filter((e) => e.duplicateOf || e.duplicateInFile !== null).length} duplicates</Tag>
+            {shownEntries.some(isUrlUpdate) && <Tag color="processing">{shownEntries.filter(isUrlUpdate).length} URL changes</Tag>}
+            <Tag color="warning">{shownEntries.filter((e) => (e.duplicateOf || e.duplicateInFile !== null) && !isUrlUpdate(e)).length} duplicates</Tag>
             <Tag color={preview.summary.errors ? 'error' : 'default'}>{preview.summary.errors} parse errors</Tag>
             {!preview.hasHeader && <Tag color="warning">no #EXTM3U header</Tag>}
           </Space>
@@ -468,7 +485,9 @@ export function ImportWizard({
           <Form.Item label="Import mode">
             <Radio.Group value={mode} onChange={(e) => setMode(e.target.value)}>
               <Space direction="vertical">
-                <Radio value="merge">Merge — append {selected.length} entries to “{preview.playlist.name}” (duplicates are skipped)</Radio>
+                <Radio value="merge">
+                  Merge — append {selected.length - selectedUpdates} entries to “{preview.playlist.name}”{selectedUpdates ? ` and update the stream URL of ${selectedUpdates} existing ones` : ''} (duplicates are skipped)
+                </Radio>
                 <Radio value="replace-groups">
                   Replace selected categories — remove the {replaceRemoves} current entries in {replaceScope.length === 1 ? `“${catLabel(replaceScope[0])}”` : `${replaceScope.length} categories`}, then import; other categories stay as they are
                 </Radio>
@@ -509,7 +528,7 @@ export function ImportWizard({
         <Result
           status="success"
           title="Import applied to the working copy"
-          subTitle={`${result.added} added, ${result.skipped} skipped as duplicates${result.removed ? `, ${result.removed} removed` : ''}.`}
+          subTitle={`${result.added} added, ${result.updated ? `${result.updated} stream URLs updated, ` : ''}${result.skipped} skipped as duplicates${result.removed ? `, ${result.removed} removed` : ''}.`}
           extra={<Button type="primary" onClick={close}>Close</Button>}
         />
       )}

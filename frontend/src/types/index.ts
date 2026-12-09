@@ -321,7 +321,8 @@ export interface ImportPreviewEntry {
   valid: boolean;
   issues: string[];
   duplicateInFile: number | null;
-  duplicateOf: { uid: string; name: string; reason: string } | null;
+  /** match 'url' = the same stream is already there; 'identity' = same tvg-id / name with another URL (url = the current one). */
+  duplicateOf: { uid: string; name: string; reason: string; match: 'url' | 'identity'; url: string } | null;
 }
 
 export interface ImportPreview {
@@ -329,7 +330,7 @@ export interface ImportPreview {
   hasHeader: boolean;
   entries: ImportPreviewEntry[];
   parseErrors: { line: number; message: string; text: string }[];
-  summary: { total: number; valid: number; duplicates: number; errors: number; currentEntries: number };
+  summary: { total: number; valid: number; duplicates: number; urlChanges: number; errors: number; currentEntries: number };
   /** Current entries of the target playlist per category ('' = no category). */
   currentCategories: Record<string, number>;
 }

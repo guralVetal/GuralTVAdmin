@@ -411,14 +411,18 @@ export class CatalogService {
 
   // ---------------------------------------------------------------- entry mutations
 
+  /**
+   * match 'url': the same stream is already there (a real duplicate).
+   * match 'identity': a different stream with the same tvg-id / name, i.e. the same channel the app knows.
+   * A URL match wins over an identity match anywhere in the playlist.
+   */
   private findDuplicate(doc: PlaylistDoc, candidate: M3uEntry, pType: ReturnType<typeof playlistType>, exceptUid?: string) {
-    const key = stableKey(candidate, classify(candidate, pType));
     const url = candidate.url.trim().toLowerCase();
-    for (const e of doc.entries) {
-      if (e.uid === exceptUid) continue;
-      if (e.url.trim().toLowerCase() === url) return { entry: e, reason: 'the same stream URL' };
-      if (stableKey(e, classify(e, pType)) === key) return { entry: e, reason: 'the same identity (tvg-id or name), which the app uses for favorites' };
-    }
+    const byUrl = doc.entries.find((e) => e.uid !== exceptUid && e.url.trim().toLowerCase() === url);
+    if (byUrl) return { entry: byUrl, reason: 'the same stream URL', match: 'url' as const };
+    const key = stableKey(candidate, classify(candidate, pType));
+    const byKey = doc.entries.find((e) => e.uid !== exceptUid && stableKey(e, classify(e, pType)) === key);
+    if (byKey) return { entry: byKey, reason: 'the same identity (tvg-id or name), which the app uses for favorites', match: 'identity' as const };
     return null;
   }
 
@@ -682,13 +686,21 @@ export class CatalogService {
     });
   }
 
-  /** Adds parsed entries to a playlist (merge) or replaces its content (replace). */
   /**
    * merge: append, skipping duplicates. replace: drop every current entry first.
    * replace-groups: drop only the current entries whose category is in `scope` ('' = no category),
    * so the rest of the playlist stays untouched.
+   * updateUrls: an entry that matches a current one by identity (tvg-id / name) but has another stream URL
+   * updates that entry's URL in place (uid, position, category and manual edits are kept) instead of being skipped.
    */
-  importEntries(user: string, playlistId: string, entries: M3uEntry[], mode: 'merge' | 'replace' | 'replace-groups', scope: string[] = []) {
+  importEntries(
+    user: string,
+    playlistId: string,
+    entries: M3uEntry[],
+    mode: 'merge' | 'replace' | 'replace-groups',
+    scope: string[] = [],
+    opts: { updateUrls?: boolean } = {},
+  ) {
     const p = this.playlistMeta(playlistId);
     const pType = playlistType(p);
     return this.mutate((s) => {
@@ -701,18 +713,44 @@ export class CatalogService {
       }
       const removed = before - doc.entries.length;
       let added = 0;
+      let updated = 0;
       let skipped = 0;
+      // Entries added or updated by this import: a repeated row in the file must not overwrite them again.
+      const touched = new Set<string>();
       for (const e of entries) {
         const entry: CatalogEntry = { ...(touch(e) as M3uEntry), uid: 'n' + randomUUID().replace(/-/g, '').slice(0, 15) };
-        if (this.findDuplicate(doc, entry, pType)) {
+        const dup = this.findDuplicate(doc, entry, pType);
+        if (dup) {
+          if (opts.updateUrls && dup.match === 'identity' && !touched.has(dup.entry.uid)) {
+            const i = doc.entries.indexOf(dup.entry);
+            const cur = dup.entry;
+            const next: CatalogEntry = { ...(touch(cur) as CatalogEntry), url: entry.url.trim(), urlSuffix: entry.urlSuffix, directives: withStreamHeaders(cur.directives, entry.directives) };
+            doc.entries[i] = next;
+            touched.add(cur.uid);
+            updated++;
+            const kind = classify(cur, pType);
+            this.audit.record({
+              user,
+              action: `${kindPrefix(kind)}.url_changed`,
+              targetType: kind === 'RADIO' ? 'radio' : 'channel',
+              targetId: cur.uid,
+              targetName: cur.name,
+              playlistId: p.id,
+              message: 'Stream URL updated from the import source',
+              before: { url: cur.url, ...headerDiff(cur.directives, next.directives).before },
+              after: { url: next.url, ...headerDiff(cur.directives, next.directives).after },
+            });
+            continue;
+          }
           skipped++;
           continue;
         }
         doc.entries.push(entry);
+        touched.add(entry.uid);
         added++;
       }
-      this.audit.record({ user, action: mode === 'replace' ? 'playlist.replaced' : mode === 'replace-groups' ? 'playlist.replaced-groups' : 'playlist.imported', targetType: 'playlist', targetId: p.id, targetName: p.name, playlistId: p.id, after: { added, skipped, removed, ...(mode === 'replace-groups' ? { categories: scope } : {}) } });
-      return { added, skipped, removed };
+      this.audit.record({ user, action: mode === 'replace' ? 'playlist.replaced' : mode === 'replace-groups' ? 'playlist.replaced-groups' : 'playlist.imported', targetType: 'playlist', targetId: p.id, targetName: p.name, playlistId: p.id, after: { added, updated, skipped, removed, ...(mode === 'replace-groups' ? { categories: scope } : {}) } });
+      return { added, updated, skipped, removed };
     });
   }
 
@@ -733,6 +771,28 @@ export class CatalogService {
     const doc = s.docs[p.id];
     return doc ? this.findDuplicate(doc, e, playlistType(p)) : null;
   }
+}
+
+/** `#EXTVLCOPT:http-…` lines (User-Agent, Referer, Origin, …): the HTTP headers a stream is requested with. */
+const isHeaderOpt = (d: string) => /^#EXTVLCOPT:\s*http-[^=]*=/i.test(d);
+
+/**
+ * Directives of an entry whose stream URL is updated from an import: when the source gives HTTP headers for
+ * the new stream, they replace the current ones (kept in place of the first one); otherwise the current ones stay.
+ */
+function withStreamHeaders(current: string[], incoming: string[]): string[] {
+  const headers = incoming.filter(isHeaderOpt);
+  if (!headers.length) return current;
+  const at = current.findIndex(isHeaderOpt);
+  const rest = current.filter((d) => !isHeaderOpt(d));
+  const pos = at < 0 ? rest.length : current.slice(0, at).filter((d) => !isHeaderOpt(d)).length;
+  return [...rest.slice(0, pos), ...headers, ...rest.slice(pos)];
+}
+
+function headerDiff(before: string[], after: string[]) {
+  const b = before.filter(isHeaderOpt);
+  const a = after.filter(isHeaderOpt);
+  return b.join('\n') === a.join('\n') ? { before: {}, after: {} } : { before: { headers: b }, after: { headers: a } };
 }
 
 function kindPrefix(kind: ContentType) {
