@@ -50,9 +50,16 @@ docker/    nginx configs (SPA server and reverse proxy)
 ```
 
 Operational data is kept as small JSON files in `DATA_DIR`, written atomically: `catalog.json` (working copy),
-`audit.json`, `monitoring.json`, `publications.json`, `settings.json`, `categories.json`, `notifications.json`,
-`playlist-sources.json` (links playlists were imported from).
+`audit.json`, `monitoring.json`, `publications.json`, `settings.json`, `notifications.json`.
 In Docker this directory is the `admin-data` volume.
+
+Admin data that every installation must share is kept in the catalog repository itself and published with the
+catalog (one commit, no new catalog version when only this data changed):
+`admin/categories.json` (category order and empty categories) and `admin/playlist-sources.json` (links and
+Radio Browser settings playlists were imported from). On refresh, local unpublished changes to them are merged with
+the remote ones. Older installations kept these in `DATA_DIR/categories.json` and `playlist-sources.json`: they are
+folded into the working copy on the first start (renamed to `*.migrated`) and reach the repository with the next
+publication. The catalog repository is public, so these files are public too.
 
 ### Publishing flow
 

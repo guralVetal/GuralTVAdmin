@@ -27,6 +27,20 @@ import {
   type EntryView,
   type PlaylistDoc,
 } from './model.js';
+import {
+  combineShared,
+  emptyShared,
+  mergeShared,
+  parseShared,
+  readLegacyShared,
+  retireLegacyShared,
+  serializeShared,
+  sharedChanged,
+  SHARED_FILES,
+  SHARED_KEYS,
+  type SharedData,
+  type SharedKey,
+} from './shared.js';
 
 /** Manifest playlist fields the admin edits (merged on rebase, listed in the publication preview). */
 export const PLAYLIST_META_KEYS = ['name', 'description', 'enabled', 'type', 'epgUrl', 'shortUrl'] as const;
@@ -39,8 +53,18 @@ export interface OutputFile {
   changed: boolean;
 }
 
+export interface SharedOutputFile {
+  key: SharedKey;
+  path: string;
+  text: string;
+  baseText: string | null;
+  changed: boolean;
+}
+
 export interface CatalogOutput {
   files: OutputFile[];
+  /** Shared admin data files (admin/*.json); `changed` ones are published with the catalog. */
+  sharedFiles: SharedOutputFile[];
   manifest: Manifest;
   manifestText: string;
   manifestChanged: boolean;
@@ -76,7 +100,7 @@ export class CatalogService {
   private lastLoadError: string | null = null;
 
   constructor(
-    dataDir: string,
+    private readonly dataDir: string,
     private readonly client: CatalogRepoClient,
     private readonly audit: AuditLog,
     readonly rawPrefix: string,
@@ -111,18 +135,55 @@ export class CatalogService {
 
   /** Loads the catalog at the branch head if nothing is loaded yet. */
   async ensureLoaded(): Promise<void> {
-    if (this.loaded) return;
+    if (this.loaded && this.store.get()!.shared) return;
     await this.mutex.run(async () => {
-      if (this.loaded) return;
+      const current = this.store.get();
+      if (current?.shared) return;
       try {
-        const head = await this.client.getHead();
-        this.save(await this.snapshot(head));
+        if (current) {
+          await this.loadShared(current);
+        } else {
+          const head = await this.client.getHead();
+          this.saveSnapshot(await this.snapshot(head));
+          logger.info('catalog loaded', { sha: head.sha });
+        }
         this.lastLoadError = null;
-        logger.info('catalog loaded', { sha: head.sha });
       } catch (e) {
         this.lastLoadError = (e as Error).message;
         throw e;
       }
+    });
+  }
+
+  /** States saved before the shared admin data existed: read it at their base commit, once. */
+  private async loadShared(s: CatalogState) {
+    const texts = await this.client.readFiles(s.baseSha, Object.values(SHARED_FILES));
+    const remote = parseShared(texts);
+    this.saveSnapshot({ ...s, baseShared: remote, baseSharedTexts: texts, shared: structuredClone(remote) });
+  }
+
+  /**
+   * Saves a state freshly built from the repository. Data from the old local files (DATA_DIR/categories.json,
+   * playlist-sources.json) is folded into its working copy, to be published with the next publication.
+   */
+  private saveSnapshot(s: CatalogState) {
+    const legacy = readLegacyShared(this.dataDir);
+    this.save(legacy ? { ...s, shared: combineShared(s.shared ?? emptyShared(), legacy) } : s);
+    if (legacy) retireLegacyShared(this.dataDir);
+  }
+
+  // ---------------------------------------------------------------- shared admin data
+
+  /** Working copy of the shared admin data (category registry, playlist sources). */
+  sharedData(): SharedData {
+    const s = this.state();
+    return s.shared ?? s.baseShared ?? emptyShared();
+  }
+
+  updateShared(fn: (d: SharedData) => void) {
+    this.mutate((s) => {
+      s.shared ??= structuredClone(s.baseShared ?? emptyShared());
+      fn(s.shared);
     });
   }
 
@@ -134,7 +195,7 @@ export class CatalogService {
   }
 
   private async readRemote(sha: string, previous?: CatalogState) {
-    const { 'manifest.json': manifestText } = await this.client.readFiles(sha, ['manifest.json']);
+    const { 'manifest.json': manifestText, ...sharedTexts } = await this.client.readFiles(sha, ['manifest.json', ...Object.values(SHARED_FILES)]);
     if (manifestText == null) throw new AppError(502, 'MANIFEST_MISSING', 'manifest.json not found in the catalog repository');
     const manifest = parseManifest(manifestText);
     const paths = manifest.playlists.map((p) => pathFromUrl(p.url, this.rawPrefix));
@@ -147,7 +208,7 @@ export class CatalogService {
       const parsed = parseM3u(text ?? '');
       docs[p.id] = assignUids(parsed, p.id, playlistType(p), previous?.docs[p.id]?.entries ?? []);
     });
-    return { manifest, manifestText, baseTexts, docs };
+    return { manifest, manifestText, baseTexts, docs, sharedTexts, shared: parseShared(sharedTexts) };
   }
 
   private async snapshot(head: CommitInfo, previous?: CatalogState): Promise<CatalogState> {
@@ -163,6 +224,9 @@ export class CatalogService {
       baseDocs: r.docs,
       manifest: structuredClone(r.manifest),
       docs: structuredClone(r.docs),
+      baseShared: r.shared,
+      baseSharedTexts: r.sharedTexts,
+      shared: structuredClone(r.shared),
     };
   }
 
@@ -176,13 +240,13 @@ export class CatalogService {
       this.headCache = { info: head, at: Date.now() };
       const current = this.store.get();
       if (!current) {
-        this.save(await this.snapshot(head));
+        this.saveSnapshot(await this.snapshot(head));
         this.lastLoadError = null;
         return { changed: true };
       }
       if (current.baseSha === head.sha) return { changed: false };
       if (!this.buildOutput(current).changed) {
-        this.save(await this.snapshot(head, current));
+        this.saveSnapshot(await this.snapshot(head, current));
         this.audit.record({ user, action: 'catalog.refreshed', targetType: 'catalog', status: 'info', message: `Now at ${head.sha.slice(0, 7)}` });
         return { changed: true };
       }
@@ -265,6 +329,9 @@ export class CatalogService {
       baseDocs: remote.docs,
       manifest,
       docs,
+      baseShared: remote.shared,
+      baseSharedTexts: remote.sharedTexts,
+      shared: mergeShared(current.baseShared ?? emptyShared(), current.shared ?? current.baseShared ?? emptyShared(), remote.shared),
     });
     return report;
   }
@@ -329,13 +396,21 @@ export class CatalogService {
       s.manifest,
       files.map((f) => ({ id: f.playlistId, content: f.text })),
     );
+    const baseShared = s.baseShared ?? emptyShared();
+    const shared = s.shared ?? baseShared;
+    const sharedFiles: SharedOutputFile[] = SHARED_KEYS.map((key) => {
+      const baseText = s.baseSharedTexts?.[SHARED_FILES[key]] ?? null;
+      const changed = sharedChanged(key, baseShared, shared);
+      return { key, path: SHARED_FILES[key], text: changed ? serializeShared(key, shared) : (baseText ?? serializeShared(key, shared)), baseText, changed };
+    });
     return {
       files,
+      sharedFiles,
       manifest: v.manifest,
       manifestText: v.changed ? serializeManifest(v.manifest) : s.baseManifestText,
       manifestChanged: v.changed,
       changedPlaylists: v.changedPlaylists,
-      changed: v.changed || files.some((f) => f.changed),
+      changed: v.changed || files.some((f) => f.changed) || sharedFiles.some((f) => f.changed),
     };
   }
 
@@ -353,13 +428,15 @@ export class CatalogService {
       baseTexts,
       baseDocs: structuredClone(s.docs),
       manifest: structuredClone(out.manifest),
+      baseShared: structuredClone(s.shared ?? s.baseShared ?? emptyShared()),
+      baseSharedTexts: Object.fromEntries(out.sharedFiles.map((f) => [f.path, f.changed ? f.text : f.baseText])),
     });
     this.headCache = { info: commit, at: Date.now() };
   }
 
   discard(user: string) {
     const s = this.state();
-    this.save({ ...s, manifest: structuredClone(s.baseManifest), docs: structuredClone(s.baseDocs) });
+    this.save({ ...s, manifest: structuredClone(s.baseManifest), docs: structuredClone(s.baseDocs), shared: structuredClone(s.baseShared ?? emptyShared()) });
     this.audit.record({ user, action: 'catalog.discarded', targetType: 'catalog', status: 'info', message: 'Unpublished changes discarded' });
     this.audit.resolvePending('discarded');
   }

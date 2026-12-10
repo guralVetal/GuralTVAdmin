@@ -38,7 +38,7 @@ export function createContext(
   const notifications = new Notifications(config.dataDir);
   const settings = new SettingsService(config.dataDir);
   const catalog = new CatalogService(config.dataDir, client, audit, config.github.rawPrefix);
-  const categories = new CategoriesService(config.dataDir, catalog, audit);
+  const categories = new CategoriesService(catalog, audit);
   const shortLinks = new ShortLinkService(catalog, shortLinkProvider);
   const publishing = new PublishingService(config.dataDir, catalog, client, audit, notifications, shortLinks);
   const monitoring = new MonitoringService(config.dataDir, catalog, settings, notifications, config.monitor.allowPrivateNetworks, checker);

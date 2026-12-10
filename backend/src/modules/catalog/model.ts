@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import type { SharedData } from './shared.js';
 import { classify, stableKey, type ContentType, type PlaylistType } from '../../lib/classify.js';
 import { entryGroup, entryLogo, touch, type M3uDocument, type M3uEntry } from '../../lib/m3u.js';
 import type { Manifest, ManifestPlaylist } from '../../lib/manifest.js';
@@ -31,6 +32,10 @@ export interface CatalogState {
   /** Working copy. */
   manifest: Manifest;
   docs: Record<string, PlaylistDoc>;
+  /** Shared admin data (admin/*.json) at baseSha, its file texts (null = missing) and its working copy. */
+  baseShared?: SharedData;
+  baseSharedTexts?: Record<string, string | null>;
+  shared?: SharedData;
 }
 
 export const KNOWN_ATTRIBUTES = [

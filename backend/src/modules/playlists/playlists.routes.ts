@@ -5,28 +5,14 @@ import { badRequest } from '../../lib/errors.js';
 import { CATALOG_STREAM_SCHEMES, DEFAULT_CATEGORY, entryGroup, entryLogo, parseM3u, urlScheme } from '../../lib/m3u.js';
 import type { Ctx } from '../../context.js';
 import { h, parse, user } from '../../middleware/http.js';
-import { JsonStore } from '../../lib/store.js';
 import { applyFields, playlistType, type CatalogEntry } from '../catalog/model.js';
+import type { PlaylistSource } from '../catalog/shared.js';
 import { withMonitoring } from '../channels/channels.routes.js';
 import { FetchError, fetchText } from '../monitoring/checker.js';
-import { fetchStations, normaliseRbOptions, RadioBrowserError, radioBrowserOptions, stationsToM3u, type RadioBrowserOptions } from '../../lib/radioBrowser.js';
+import { fetchStations, normaliseRbOptions, RadioBrowserError, radioBrowserOptions, stationsToM3u } from '../../lib/radioBrowser.js';
 
 const MAX_IMPORT_BYTES = 20 * 1024 * 1024;
 const httpUrl = z.string().trim().max(2000).url().refine((u) => /^https?:\/\//i.test(u), 'Use an http:// or https:// link');
-
-/** Admin-only memory of where a playlist was imported from (not part of the catalog). */
-interface PlaylistSource {
-  /** 'url' (default): an M3U link. 'radio-browser': the Radio Browser directory with `radioBrowser` options. */
-  kind?: 'url' | 'radio-browser';
-  url: string;
-  radioBrowser?: Required<RadioBrowserOptions>;
-  lastImportAt: string;
-  user: string;
-  /** Source categories chosen at the last import ('' = entries without a category); absent = all. */
-  groups?: string[];
-  /** Every category the source had at the last import, to point out new ones next time. */
-  knownGroups?: string[];
-}
 
 const importBase = z.object({
   playlistId: z.string().min(1),
@@ -50,7 +36,6 @@ const importApply = importBase.extend({
 
 export function playlistRoutes(ctx: Ctx, fetcher: typeof fetchText = fetchText) {
   const r = Router();
-  const sources = new JsonStore<Record<string, PlaylistSource>>(ctx.config.dataDir, 'playlist-sources.json', () => ({}));
   r.use(h(async (_req, _res, next) => {
     await ctx.catalog.ensureLoaded();
     next();
@@ -97,7 +82,7 @@ export function playlistRoutes(ctx: Ctx, fetcher: typeof fetchText = fetchText) 
       disabledEntries: entries.filter((e) => e.disabled).length,
       pending: file.changed || JSON.stringify(published ?? null) !== JSON.stringify(p),
       isNew: !published,
-      source: sources.get()[id] ?? null,
+      source: ctx.catalog.sharedData().sources[id] ?? null,
       lastModified: published ? await lastCommitFor(file.path) : null,
       lastPublication: lastPub ? { at: lastPub.at, commitSha: lastPub.commitSha, commitUrl: lastPub.commitUrl, user: lastPub.user } : null,
     };
@@ -296,17 +281,17 @@ export function playlistRoutes(ctx: Ctx, fetcher: typeof fetchText = fetchText) 
       const origin: Pick<PlaylistSource, 'kind' | 'url' | 'radioBrowser'> = b.radioBrowser
         ? { kind: 'radio-browser', url: 'https://www.radio-browser.info', radioBrowser: normaliseRbOptions(b.radioBrowser) }
         : { kind: 'url', url: b.sourceUrl! };
-      sources.update((all) => ({
-        ...all,
-        [b.playlistId]: {
+      // Shared admin data: published with the catalog, so every admin installation can update from it.
+      ctx.catalog.updateShared((d) => {
+        d.sources[b.playlistId] = {
           ...origin,
           lastImportAt: new Date().toISOString(),
           user: user(req),
           // Picking every category is remembered as "all", so categories added to the source later are included too.
           ...(b.groups && knownGroups.some((g) => !b.groups!.includes(g)) ? { groups: [...new Set(b.groups)] } : {}),
           knownGroups,
-        },
-      }));
+        };
+      });
     }
     res.json(result);
   });

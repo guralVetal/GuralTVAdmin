@@ -1,17 +1,15 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { ContentType } from '../../lib/classify.js';
 import { DEFAULT_CATEGORY } from '../../lib/m3u.js';
 import { badRequest, conflict, notFound } from '../../lib/errors.js';
-import { JsonStore } from '../../lib/store.js';
 import type { CatalogService } from '../catalog/catalog.service.js';
+import type { CategoryRecord } from '../catalog/shared.js';
 import type { AuditLog } from '../history/audit.js';
 
-export interface CategoryRecord {
-  id: string;
-  name: string;
-  type: ContentType;
-  order: number;
-}
+export type { CategoryRecord };
+
+/** Id of a category known only from the catalog entries: the same on every installation. */
+const derivedId = (type: ContentType, name: string) => 'g' + createHash('sha256').update(`${type}\0${name}`).digest('hex').slice(0, 20);
 
 export interface CategoryView extends CategoryRecord {
   count: number;
@@ -21,31 +19,32 @@ export interface CategoryView extends CategoryRecord {
 
 /**
  * Categories are the `group-title` values of the catalog entries. The registry only adds what the
- * M3U files cannot hold: stable ids, admin display order and empty categories.
+ * M3U files cannot hold: admin display order and empty categories. It is shared admin data
+ * (admin/categories.json in the catalog repository), published with the catalog. Categories that
+ * only exist in the entries are listed with a derived id and stored once an admin action touches them.
  */
 export class CategoriesService {
-  private store: JsonStore<CategoryRecord[]>;
-
   constructor(
-    dataDir: string,
     private readonly catalog: CatalogService,
     private readonly audit: AuditLog,
-  ) {
-    this.store = new JsonStore<CategoryRecord[]>(dataDir, 'categories.json', () => []);
-  }
+  ) {}
 
+  /** Stored records plus the categories found only in the entries (a fresh copy, safe to modify). */
   private sync(): CategoryRecord[] {
-    const reg = [...this.store.get()];
-    let changed = false;
+    const reg = structuredClone(this.catalog.sharedData().categories);
     for (const e of this.catalog.allEntries()) {
       if (!e.group) continue;
       if (!reg.some((c) => c.type === e.type && c.name === e.group)) {
-        reg.push({ id: randomUUID(), name: e.group, type: e.type, order: reg.filter((c) => c.type === e.type).length });
-        changed = true;
+        reg.push({ id: derivedId(e.type, e.group), name: e.group, type: e.type, order: reg.filter((c) => c.type === e.type).length });
       }
     }
-    if (changed) this.store.set(reg);
     return reg;
+  }
+
+  private store(reg: CategoryRecord[]) {
+    this.catalog.updateShared((d) => {
+      d.categories = reg;
+    });
   }
 
   list(type?: ContentType): CategoryView[] {
@@ -82,15 +81,16 @@ export class CategoriesService {
       throw conflict(`Category "${name}" already exists`);
     }
     const rec = { id: randomUUID(), name, type: input.type, order: reg.filter((c) => c.type === input.type).length };
-    this.store.set([...reg, rec]);
+    this.store([...reg, rec]);
     this.audit.record({ user, action: 'category.created', targetType: 'category', targetId: rec.id, targetName: name, after: input, status: 'info' });
     return rec;
   }
 
   update(user: string, id: string, input: { name?: string; type?: ContentType }): CategoryRecord {
-    const c = this.get(id);
+    const reg = this.sync();
+    const c = reg.find((x) => x.id === id);
+    if (!c) throw notFound('Category not found');
     const count = this.catalog.allEntries({ type: c.type, group: c.name }).length;
-    const reg = this.store.get();
     if (input.type && input.type !== c.type) {
       if (count > 0) throw conflict('Only empty categories can change type. Move the channels to another category first.', { count }, 'CATEGORY_NOT_EMPTY');
       c.type = input.type;
@@ -105,7 +105,7 @@ export class CategoriesService {
       c.name = name;
       this.audit.record({ user, action: 'category.renamed', targetType: 'category', targetId: id, targetName: name, before: { name: old }, after: { name, channels: changed } });
     }
-    this.store.set(reg.map((x) => (x.id === id ? c : x)));
+    this.store(reg);
     return c;
   }
 
@@ -124,7 +124,8 @@ export class CategoriesService {
         throw conflict(`Category "${c.name}" contains ${members.length} channel(s)`, { count: members.length }, 'CATEGORY_NOT_EMPTY');
       }
     }
-    this.store.set(this.store.get().filter((x) => x.id !== id));
+    const reg = this.sync().filter((x) => x.id !== id);
+    this.store(reg);
     this.audit.record({
       user,
       action: 'category.deleted',
@@ -132,7 +133,7 @@ export class CategoriesService {
       targetId: id,
       targetName: c.name,
       before: { name: c.name, type: c.type, channels: members.length },
-      after: opts.reassignTo ? { reassignedTo: this.store.get().find((x) => x.id === opts.reassignTo)?.name } : opts.force ? { uncategorized: members.length } : undefined,
+      after: opts.reassignTo ? { reassignedTo: reg.find((x) => x.id === opts.reassignTo)?.name } : opts.force ? { uncategorized: members.length } : undefined,
       status: members.length ? 'pending' : 'info',
     });
   }
@@ -141,7 +142,7 @@ export class CategoriesService {
     const reg = this.sync();
     const pos = new Map(ids.map((id, i) => [id, i]));
     for (const c of reg) if (c.type === type && pos.has(c.id)) c.order = pos.get(c.id)!;
-    this.store.set(reg);
+    this.store(reg);
     this.audit.record({ user, action: 'category.reordered', targetType: 'category', status: 'info', after: { type } });
   }
 

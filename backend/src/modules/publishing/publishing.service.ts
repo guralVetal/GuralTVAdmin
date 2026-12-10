@@ -215,13 +215,15 @@ export class PublishingService {
       files: [
         ...out.files.filter((f) => f.changed).map((f) => ({ path: f.path, before: f.baseText, after: f.text })),
         ...(out.manifestChanged ? [{ path: 'manifest.json', before: s.baseManifestText, after: out.manifestText }] : []),
+        ...out.sharedFiles.filter((f) => f.changed).map((f) => ({ path: f.path, before: f.baseText, after: f.text })),
       ],
     };
   }
 
   pendingSummary() {
     const p = this.preview();
-    const count = p.playlists.reduce((n, x) => n + x.added.length + x.removed.length + x.modified.length + x.metaChanges.length + (x.reordered ? 1 : 0), 0);
+    const shared = this.catalog.buildOutput().sharedFiles.filter((f) => f.changed).length;
+    const count = shared + p.playlists.reduce((n, x) => n + x.added.length + x.removed.length + x.modified.length + x.metaChanges.length + (x.reordered ? 1 : 0), 0);
     return { changed: p.changed, count, files: p.files.map((f) => f.path) };
   }
 
@@ -249,14 +251,18 @@ export class PublishingService {
       const versions = out.manifest.playlists
         .filter((p) => out.changedPlaylists.includes(p.id))
         .map((p) => ({ id: p.id, versionBefore: s.baseManifest.playlists.find((b) => b.id === p.id)?.version ?? 0, versionAfter: p.version }));
+      const sharedFiles = out.sharedFiles.filter((f) => f.changed);
+      const catalogChanged = out.manifestChanged || out.files.some((f) => f.changed);
       const commitMessage =
         message?.trim() ||
-        `Update catalog to v${out.manifest.version}` +
-          (versions.length ? `: ${versions.map((v) => `${v.id} v${v.versionAfter}`).join(', ')}` : '') +
+        (catalogChanged
+          ? `Update catalog to v${out.manifest.version}` + (versions.length ? `: ${versions.map((v) => `${v.id} v${v.versionAfter}`).join(', ')}` : '')
+          : `Update admin data: ${sharedFiles.map((f) => f.path).join(', ')}`) +
           `\n\nPublished by ${user} via GuralTV Admin.`;
       const files = [
         ...out.files.filter((f) => f.changed).map((f) => ({ path: f.path, content: f.text })),
-        { path: 'manifest.json', content: out.manifestText },
+        ...(catalogChanged ? [{ path: 'manifest.json', content: out.manifestText }] : []),
+        ...sharedFiles.map((f) => ({ path: f.path, content: f.text })),
       ];
       const record: Publication = {
         id: randomUUID(),
@@ -283,7 +289,12 @@ export class PublishingService {
           message: record.message,
           after: { catalogVersion: out.manifest.version, playlists: versions },
         });
-        this.notifications.push({ level: 'success', title: `Catalog v${out.manifest.version} published`, message: commit.sha.slice(0, 7), link: commit.url });
+        this.notifications.push({
+          level: 'success',
+          title: catalogChanged ? `Catalog v${out.manifest.version} published` : 'Admin data published',
+          message: commit.sha.slice(0, 7),
+          link: commit.url,
+        });
         logger.info('catalog published', { sha: commit.sha, version: out.manifest.version });
         return { publication: record, commit, validation };
       } catch (e) {
