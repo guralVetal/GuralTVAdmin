@@ -85,9 +85,9 @@ npm run -s hash-password -- 'a long admin password'  # prints one scrypt$… lin
 npm run dev                                           # backend + frontend together; Ctrl+C stops both
 ```
 
-`npm run dev` starts both processes in one terminal (Linux/macOS shell). You can also run them separately in two
-terminals: `npm run dev:backend` (API on :4000, reads `backend/.env`) and `npm run dev:frontend`
-(UI on http://localhost:5173, proxies `/api` to :4000).
+`npm run dev` starts both processes in one terminal (Linux, macOS and Windows, via `concurrently`). You can also run them separately in two
+terminals: `npm run dev:backend` (API on :4100, reads `backend/.env`) and `npm run dev:frontend`
+(UI on http://localhost:5180, proxies `/api` to :4100).
 
 Where the files are:
 
@@ -102,7 +102,7 @@ Notes:
 - Without `-s`, npm prints its own banner lines around the hash. Copy only the `scrypt$…` line.
 - Locally, data is stored in `backend/data/`.
 - Use `localhost`, not `127.0.0.1` or a LAN IP. With `COOKIE_SECURE=true`, browsers accept the session cookie over plain HTTP only on `localhost`; otherwise set `COOKIE_SECURE=false` in `backend/.env`.
-- Port 4000 busy (another project)? Set `PORT=4100` in `backend/.env`: the Vite dev proxy reads the port from that file, nothing else to change. `VITE_API_PROXY=http://host:port` overrides it.
+- Port 4100 busy (another project)? Set another `PORT` in `backend/.env`: the Vite dev proxy reads the port from that file, nothing else to change. `VITE_API_PROXY=http://host:port` overrides it.
 
 Without `GITHUB_TOKEN` the catalog is read anonymously (GitHub allows 60 requests/hour). You can edit,
 validate and preview, but not publish.
@@ -196,7 +196,7 @@ The working copy and logs are kept in the volume. Back it up with
 | `CATALOG_RAW_PREFIX` | `https://raw.githubusercontent.com/<owner>/<repo>/<branch>/` | Prefix that playlist URLs must use (same rule as `update_manifest.py`) |
 | `DATA_DIR` | `./data`, resolved from the backend folder, so `backend/data` locally (`/data` in Docker) | Operational data |
 | `ENV_FILE` | `.env` | File loaded at startup for a local run (`backend/.env`); missing file is ignored |
-| `PORT` | `4000` | Backend port |
+| `PORT` | `4100` locally (`4000` inside Docker) | Backend port |
 | `TRUST_PROXY` | `loopback` | Express trust proxy setting, needed for correct client IPs in rate limiting |
 | `LOG_LEVEL` | `info` | `debug`/`info`/`warn`/`error` |
 | `MONITOR_ALLOW_PRIVATE_NETWORKS` | `false` | Turns off the private-address SSRF block; only for tests |

@@ -7,13 +7,13 @@ function backendTarget(): string {
   if (process.env.VITE_API_PROXY) return process.env.VITE_API_PROXY;
   const file = new URL('../backend/.env', import.meta.url);
   const port = existsSync(file) ? /^PORT=\s*(\d+)/m.exec(readFileSync(file, 'utf8'))?.[1] : undefined;
-  return `http://localhost:${port ?? 4000}`;
+  return `http://localhost:${port ?? 4100}`;
 }
 
 export default defineConfig({
   plugins: [react()],
   server: {
-    port: 5173,
+    port: 5180,
     proxy: { '/api': { target: backendTarget(), changeOrigin: false } },
   },
   build: {
