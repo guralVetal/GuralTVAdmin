@@ -267,7 +267,17 @@ export function ImportWizard({
     { title: '#', dataIndex: 'index', width: 50, render: (i: number) => i + 1 },
     { title: 'Name', dataIndex: 'name', render: (v: string, e: ImportPreviewEntry) => <span className={e.disabled ? 'disabled-name' : ''}>{v}</span> },
     { title: 'Type', dataIndex: 'type', width: 70, render: (t: string) => <Tag bordered={false}>{t}</Tag> },
-    { title: 'Category', dataIndex: 'group', width: 140, render: (g: string | null) => g ?? <span className="muted">—</span> },
+    {
+      title: 'Category',
+      dataIndex: 'group',
+      width: 160,
+      render: (g: string | null, e: ImportPreviewEntry) => (
+        <>
+          {g ?? <span className="muted">—</span>}
+          {e.sourceGroup && e.sourceGroup !== g && <div className="muted small">from: {e.sourceGroup}</div>}
+        </>
+      ),
+    },
     { title: 'URL', dataIndex: 'url', ellipsis: true, render: (u: string) => <span className="mono small">{u}</span> },
     {
       title: 'Checks',
@@ -512,7 +522,7 @@ export function ImportWizard({
             label="Assign category (optional)"
             help={mode === 'replace-groups' ? 'Overrides group-title for all imported entries; then this category is the one replaced' : 'Overrides group-title for all imported entries'}
           >
-            <Input value={group} onChange={(e) => setGroup(e.target.value)} placeholder="Keep categories from the file" />
+            <Input value={group} onChange={(e) => setGroup(e.target.value)} placeholder="Automatic category" />
           </Form.Item>
           <Typography.Paragraph type="secondary">Changes go to the working copy. Publish them from “Publishing & Versions”.</Typography.Paragraph>
           <Space style={{ justifyContent: 'space-between', width: '100%' }}>

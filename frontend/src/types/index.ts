@@ -314,6 +314,8 @@ export interface ImportPreviewEntry {
   name: string;
   url: string;
   group: string | null;
+  /** Category in the source file, before it was mapped to one of the catalog categories. */
+  sourceGroup: string | null;
   logo: string | null;
   tvgId: string | null;
   type: ContentType;

@@ -151,7 +151,7 @@ describe('catalog management and publishing', () => {
       })
       .expect(200);
     expect(exp.headers['content-disposition']).toContain('default-tv-draft.m3u');
-    expect(exp.body).toBe('#EXTM3U\n#EXTINF:-1 tvg-id="New.ua" group-title="Нові",New\nhttps://new.example/a.m3u8\n');
+    expect(exp.body).toBe('#EXTM3U\n#EXTINF:-1 tvg-id="New.ua" group-title="Інше",New\nhttps://new.example/a.m3u8\n'); // "Нові" is not a catalog category
   });
 
   it('updates the stream URL of a channel that moved to another link instead of skipping it', async () => {

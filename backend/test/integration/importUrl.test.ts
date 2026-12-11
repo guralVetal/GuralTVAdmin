@@ -55,6 +55,7 @@ describe('import from a link', () => {
     await api.post('/api/playlists/import', { playlistId: pid, content: first, mode: 'merge', selected: [0, 1] }).expect(200);
     const before = (await api.get(`/api/playlists/${pid}`).expect(200)).body.items.length;
 
+    // Source categories are mapped to the catalog ones (Кіно → Фільми, Музика → Музичні); picking and replacing work on those.
     // Source moved on: sport changed, kino changed, a new category appeared. Only sport is picked.
     const next = '#EXTM3U\n' + row('Sport Two', 'Спорт', 'https://s.example/2.m3u8') + row('Kino Two', 'Кіно', 'https://k.example/2.m3u8') + row('Music', 'Музика', 'https://m.example/1.m3u8');
     const prev = await api.post('/api/playlists/import/preview', { playlistId: pid, content: next }).expect(200);
@@ -73,10 +74,10 @@ describe('import from a link', () => {
     expect(names).not.toContain('Music');
     expect(p.items.length).toBe(before);
     expect(p.source).toMatchObject({ url: 'https://src.example/list.m3u', groups: ['Спорт'] });
-    expect(p.source.knownGroups.sort()).toEqual(['Кіно', 'Музика', 'Спорт'].sort());
+    expect(p.source.knownGroups.sort()).toEqual(['Фільми', 'Музичні', 'Спорт'].sort());
 
     // Picking every category is stored as "all" (no groups list).
-    await api.post('/api/playlists/import', { ...body, mode: 'merge', selected: [2], groups: ['Спорт', 'Кіно', 'Музика'] }).expect(200);
+    await api.post('/api/playlists/import', { ...body, mode: 'merge', selected: [2], groups: ['Спорт', 'Фільми', 'Музичні'] }).expect(200);
     const again = (await api.get(`/api/playlists/${pid}`).expect(200)).body.source;
     expect(again.groups).toBeUndefined();
   });

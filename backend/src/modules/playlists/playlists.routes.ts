@@ -2,13 +2,14 @@ import express, { Router } from 'express';
 import { z } from 'zod';
 import { classify, stableKey } from '../../lib/classify.js';
 import { badRequest } from '../../lib/errors.js';
-import { CATALOG_STREAM_SCHEMES, DEFAULT_CATEGORY, entryGroup, entryLogo, parseM3u, urlScheme } from '../../lib/m3u.js';
+import { CATALOG_STREAM_SCHEMES, entryGroup, entryLogo, parseM3u, urlScheme } from '../../lib/m3u.js';
 import type { Ctx } from '../../context.js';
 import { h, parse, user } from '../../middleware/http.js';
 import { applyFields, playlistType, type CatalogEntry } from '../catalog/model.js';
 import type { PlaylistSource } from '../catalog/shared.js';
 import { withMonitoring } from '../channels/channels.routes.js';
 import { FetchError, fetchText } from '../monitoring/checker.js';
+import { categoryFor } from '../../lib/categories.js';
 import { fetchStations, normaliseRbOptions, RadioBrowserError, radioBrowserOptions, stationsToM3u } from '../../lib/radioBrowser.js';
 
 const MAX_IMPORT_BYTES = 20 * 1024 * 1024;
@@ -166,12 +167,22 @@ export function playlistRoutes(ctx: Ctx, fetcher: typeof fetchText = fetchText) 
     const meta = ctx.catalog.playlistMeta(playlistId);
     const pType = playlistType(meta);
     const doc = parseM3u(content);
-    // Entries without a category land in the default one instead of being published uncategorized.
-    doc.entries = doc.entries.map((e) => (entryGroup(e) ? e : applyFields({ ...e, uid: '' } as CatalogEntry, { group: DEFAULT_CATEGORY })));
+    // The source's own categories never reach the catalog: every entry goes into one of the fixed TV or radio
+    // categories (an entry without a recognisable one into "Інше"). The type is read before, from the source category.
+    const sourceGroups = doc.entries.map((e) => entryGroup(e));
+    doc.entries = doc.entries.map((e) => {
+      const type = classify(e, pType === 'MIXED' ? null : pType);
+      const group = categoryFor(e, type);
+      if (entryGroup(e) === group) return e;
+      // In a mixed playlist the source category may be what made it radio ("РАДІО"): keep it radio without it.
+      const keepRadio = pType === 'MIXED' && type === 'RADIO' && !e.attributes.radio;
+      const base = keepRadio ? { ...e, attributes: { ...e.attributes, radio: 'true' } } : e;
+      return applyFields({ ...base, uid: '' } as CatalogEntry, { group });
+    });
     const seenUrls = new Map<string, number>();
     const seenKeys = new Map<string, number>();
     const entries = doc.entries.map((e, index) => {
-      const type = classify(e, pType === 'MIXED' ? null : pType);
+      const type = classify({ ...e, attributes: { ...e.attributes, 'group-title': sourceGroups[index] ?? '' } }, pType === 'MIXED' ? null : pType);
       const key = stableKey(e, type);
       const issues: string[] = [];
       if (!CATALOG_STREAM_SCHEMES.includes(urlScheme(e.url) ?? '')) issues.push('URL scheme not accepted by the catalog CI');
@@ -186,6 +197,7 @@ export function playlistRoutes(ctx: Ctx, fetcher: typeof fetchText = fetchText) 
         name: e.name,
         url: e.url,
         group: entryGroup(e),
+        sourceGroup: sourceGroups[index],
         logo: entryLogo(e),
         tvgId: e.attributes['tvg-id'] ?? null,
         type,

@@ -32,9 +32,9 @@ describe('publication warnings', () => {
   it('gives imported entries without a category the default one', async () => {
     const { agent } = await setup();
     const api = await login(agent);
-    const content = '#EXTM3U\n#EXTINF:-1 tvg-id="NoCat.ua",No Cat\nhttps://nocat.example/a.m3u8\n#EXTINF:-1 tvg-id="WithCat.ua" group-title="Нові",With Cat\nhttps://withcat.example/a.m3u8\n';
+    const content = '#EXTM3U\n#EXTINF:-1 tvg-id="NoCat.ua",No Cat\nhttps://nocat.example/a.m3u8\n#EXTINF:-1 tvg-id="WithCat.ua" group-title="Новини",With Cat\nhttps://withcat.example/a.m3u8\n';
     const prev = await api.post('/api/playlists/import/preview', { playlistId: 'default-tv', content }).expect(200);
-    expect(prev.body.entries.map((e: { group: string; issues: string[] }) => [e.group, e.issues])).toEqual([['Інше', []], ['Нові', []]]);
+    expect(prev.body.entries.map((e: { group: string; issues: string[] }) => [e.group, e.issues])).toEqual([['Інше', []], ['Новини', []]]);
     await api.post('/api/playlists/import', { playlistId: 'default-tv', content, mode: 'merge', selected: [0, 1] }).expect(200);
     const tv = await api.get('/api/channels?pageSize=500').expect(200);
     expect(tv.body.items.find((e: { name: string }) => e.name === 'No Cat').group).toBe('Інше');

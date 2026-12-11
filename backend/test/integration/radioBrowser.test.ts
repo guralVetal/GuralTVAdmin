@@ -53,20 +53,26 @@ afterAll(() => server.close());
 describe('Radio Browser helpers', () => {
   it('maps tags to radio categories', () => {
     expect(categoryForTags('pop,rock')).toBe('Рок');
-    expect(categoryForTags('news,talk')).toBe('Новини');
+    expect(categoryForTags('news,talk')).toBe('Новини та розмовні');
     expect(categoryForTags('80s,pop')).toBe('Ретро');
-    expect(categoryForTags('drum and bass')).toBe('Електронна');
-    expect(categoryForTags('chillout')).toBe('Релакс і джаз');
-    expect(categoryForTags('top 40')).toBe('Поп і танцювальна');
-    expect(categoryForTags('misc,podcasts')).toBe('Інше');
+    expect(categoryForTags('drum and bass')).toBe('Танцювальна та електронна');
+    expect(categoryForTags('chillout')).toBe('Релакс і лаунж');
+    expect(categoryForTags('top 40')).toBe('Поп');
+    expect(categoryForTags('misc,variety')).toBe('Інше');
     expect(categoryForTags('')).toBe('Інше');
     expect(categoryForTags('christian,ukraine')).toBe('Релігійні');
     expect(categoryForTags('regional radio')).toBe('Регіональні');
     // No useful tags: the name decides, in Latin or Cyrillic.
     expect(categoryForTags('ukraine,music', 'Радіо ROKS 103.6')).toBe('Рок');
-    expect(categoryForTags('', 'Єдині новини')).toBe('Новини');
-    expect(categoryForTags('ua', 'Радіо Relax 101.5')).toBe('Релакс і джаз');
-    expect(categoryForTags('', 'Хіт FM')).toBe('Поп і танцювальна');
+    expect(categoryForTags('', 'Єдині новини')).toBe('Новини та розмовні');
+    expect(categoryForTags('ua', 'Радіо Relax 101.5')).toBe('Релакс і лаунж');
+    expect(categoryForTags('', 'Хіт FM')).toBe('Поп');
+    expect(categoryForTags('80s,pop,christian')).toBe('Релігійні');
+    expect(categoryForTags('ukrainian rock')).toBe('Українська музика');
+    expect(categoryForTags('classical,ambient')).toBe('Класична');
+    expect(categoryForTags('hip hop,rnb')).toBe('Хіп-хоп і R&B');
+    expect(categoryForTags('country,folk')).toBe('Кантрі та фолк');
+    expect(categoryForTags('', 'Шлягер FM')).toBe('Шансон та естрада');
     expect(categoryForTags('', 'Rockabilly Dreams')).toBe('Інше'); // whole words only
   });
 
@@ -77,7 +83,7 @@ describe('Radio Browser helpers', () => {
     expect(doc.entries).toHaveLength(1);
     const e = doc.entries[0];
     expect(e.name).toBe('Bad Name');
-    expect(e.attributes).toMatchObject({ radio: 'true', 'group-title': 'Релакс і джаз', 'tvg-language': 'English', 'tvg-country': 'UA' });
+    expect(e.attributes).toMatchObject({ radio: 'true', 'group-title': 'Джаз і блюз', 'tvg-language': 'English', 'tvg-country': 'UA' });
     expect(e.attributes['tvg-logo']).toBeUndefined();
   });
 });

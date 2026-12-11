@@ -105,26 +105,51 @@ async function getJson<T>(deps: RadioBrowserDeps, servers: string[], path: strin
 /** Whole words or phrases (any script), so "rock" matches "pop rock" but not "rockabilly"-like stems by accident. */
 const words = (...w: string[]) => new RegExp(`(?<![\\p{L}\\p{N}])(?:${w.join('|')})(?![\\p{L}\\p{N}])`, 'iu');
 
+/** Radio categories in their display order; the last one is the fallback. */
+export const RADIO_CATEGORIES = [
+  'Українська музика', 'Новини та розмовні', 'Поп', 'Танцювальна та електронна', 'Рок', 'Хіп-хоп і R&B', 'Джаз і блюз',
+  'Класична', 'Релакс і лаунж', 'Ретро', 'Кантрі та фолк', 'Шансон та естрада', 'Дитячі', 'Релігійні', 'Регіональні',
+  DEFAULT_CATEGORY,
+] as const;
+
 /**
  * Category rules, first match wins. Tags are tried first; many stations have none or only "ukraine,music",
- * so the station name is tried next. Everything else lands in "Інше".
+ * so the station name is tried next. Everything else lands in "Інше". The order matters: a station tagged
+ * "80s,pop" is retro, "christian,rock" is religious, "ukrainian rock" is Ukrainian music.
  */
 const CATEGORY_RULES: [string, RegExp][] = [
-  ['Новини', words('news', 'talk', 'information', 'sports?', 'politics', 'current affairs', 'npr', 'новини', 'інформ\\p{L}*', 'informator', 'nv')],
-  ['Релігійні', words('christian', 'religion', 'religious', 'catholic', 'evangelical', 'gospel', 'word of god', 'church', 'християнськ\\p{L}*', 'церк\\p{L}*')],
-  ['Ретро', words('oldies', 'retro', 'classic hits', 'golden', 'gold', 'nostalgi[ae]', '(?:19)?[5-9]0s', 'ретро', 'ностальжі', 'мелодія')],
-  ['Рок', words('rock', 'roks', 'metal', 'punk', 'grunge', 'alternative', 'indie', 'рок')],
-  ['Електронна', words('electronic', 'electro', 'house', 'techno', 'trance', 'edm', 'dnb', 'drum (?:and|n|&) bass', 'dubstep', 'synthwave', 'deep', 'phonk')],
-  ['Релакс і джаз', words('jazz', 'chill', 'chillout', 'lounge', 'relax', 'relaxing', 'ambient', 'classical', 'classic', 'smooth', 'blues', 'easy listening', 'soul', 'instrumental', 'джаз', 'релакс', 'класика')],
-  ['Поп і танцювальна', words('pop', 'dance', 'hits?', 'top ?40', 'charts?', 'disco', 'r&b', 'rnb', 'hip ?hop', 'rap', 'trap', 'adult contemporary', 'kiss fm', 'хіт\\p{L}*', 'поп')],
-  ['Українська', words('україномовне', 'ukrainian music', 'українська музика', 'народне')],
-  ['Регіональні', words('regional radio', 'regional', 'local')],
+  ['Релігійні', words('christian', 'christian music', 'religion', 'religious', 'catholic', 'katholik', 'evangelical', 'gospel', 'worship', 'word of god', 'church', 'bible', 'християнськ\\p{L}*', 'церк\\p{L}*', 'радіо марія', 'голос надії', 'hope fm', 'emmanuil', 'trans world radio')],
+  ['Дитячі', words('kids', 'children', 'childrens?', 'дитяч\\p{L}*', 'детск\\p{L}*', 'казк\\p{L}*')],
+  ['Новини та розмовні', words('news', 'talk', 'news talk', 'local news', 'regional news', 'business news', 'information', 'info', 'sports?', 'politics', 'political talk', 'current affairs', 'public radio', 'npr', 'bbc', 'podcasts?', 'comedy', 'drama', 'otr', 'новини', 'інформ\\p{L}*', 'informator', 'nv', 'радіо нв', 'армія fm', 'radio armyfm', 'armyfm', 'army fm', 'armija fm', 'military', 'громадське радіо', 'hromadske radio', 'espn', 'deportes', 'paranormal', 'conspirac\\p{L}*', 'ufo', 'радіо свобода', 'голос свободи', 'українське радіо', 'промінь', 'культура', 'kultur', 'спорт\\p{L}*')],
+  ['Класична', words('classical', 'classic music', 'orchestral', 'light orchestral', 'symphony', 'opera', 'baroque', 'strings', 'класи\\p{L}*', 'классическая музыка', 'classic radio')],
+  ['Джаз і блюз', words('jazz', 'smooth jazz', 'blues', 'blues rock', 'swing', 'big band', 'crooners?', 'bebop', 'джаз\\p{L}*', 'блюз')],
+  ['Кантрі та фолк', words('country', 'classic country', 'folk', 'alt-folk', 'indie folk', 'bluegrass', 'americana', 'celtic', 'народн\\p{L}*', 'фольк\\p{L}*', 'етно', 'ethno')],
+  ['Шансон та естрада', words('chanson', 'shanson', 'шансон', 'естрада', 'эстрада', 'schlager', 'шлягер\\p{L}*', 'романс\\p{L}*')],
+  ['Українська музика', words('україномовне', 'ukrainian music', 'ukrainian rock', 'ukrainian pop', 'українська музика', 'українські пісні', 'rock ua', 'національне', 'наше радіо', 'nashe radio', 'країна fm', 'байрактар', 'бандерівськ\\p{L}*', 'ukrtop100', 'uktop100', 'україна fm', 'країна фм', 'bayraktar', 'українськ\\p{L}* (?:хіти|пісн\\p{L}*|музик\\p{L}*)', 'made in ukraine', 'ukrainian playlist', 'україномовне радіо')],
+  ['Ретро', words('oldies', 'retro', 'classic hits', 'golden', 'gold', 'nostalgi[ae]', 'nostalgie', '(?:19)?[3-9]0\'?s', '[3-9]0er', '19[3-9]0', 'sixties', 'motown', 'ретро', 'ностальжі', 'мелодія', 'ретро fm')],
+  ['Рок', words('rock', 'rocks', 'roks', 'classic rock', 'hard rock', 'metal', 'heavy metal', 'punk', 'grunge', 'alternative', 'indie', 'new wave', 'ska', 'рок', 'металл?')],
+  ['Хіп-хоп і R&B', words('hip ?hop', 'hip-hop', 'rap', 'trap', 'r&b', 'rnb', 'rhythm and blues', 'soul', 'funk', 'urban', 'reggae', 'rocksteady', 'afrobeats?')],
+  ['Танцювальна та електронна', words('electronic', 'electronica', 'electro', 'house', 'deep house', 'tech house', 'progressive house', 'techno', 'trance', 'progressive trance', 'edm', 'dance', 'disco', '70s disco', 'club', 'dnb', 'drum (?:and|n|&) bass', 'dubstep', 'synthwave', 'phonk', 'record', 'deep', 'technobase', 'djfm', 'dj fm', 'диско', 'электронная музыка', 'танц\\p{L}*')],
+  ['Релакс і лаунж', words('chill', 'chillout', 'lounge', 'relax', 'relaxing', 'лаундж', 'relaxation', 'relaxation music', 'ambient', 'downtempo', 'smooth', 'easy listening', 'easy', 'mellow', 'beautiful music', 'new age', 'meditation', 'sleep', 'spa', 'instrumental', 'atmospheric', 'unwind', 'acoustic', 'релакс', 'лëгкая музыка')],
+  ['Поп', words('pop', 'pop music', 'pop rock', 'indie pop', 'hits?', 'hitz', 'megahit', 'мегахіт', 'top ?40', 'charts?', 'adult contemporary', 'love songs', 'romantic', 'kiss fm', 'хіт\\p{L}*', 'хит\\p{L}*', 'поп', 'поп-музыка', 'популярная музыка', 'lux fm', 'люкс', 'lux', 'nrj', 'maximum', 'максимум', 'power ?fm', 'авторадіо', 'avtoradio', 'christmas music', 'k-?pop')],
+  ['Регіональні', words('regional radio', 'regional', 'local', 'local radio', 'обласн\\p{L}*', 'закарпаття', 'тиса fm', 'тиса', 'львівська хвиля')],
 ];
 export const RB_FALLBACK_CATEGORY = DEFAULT_CATEGORY;
 
+/** Categories a station name decides even when its tags say otherwise ("Хіт FM Українські хіти" tagged "pop"). */
+const NAME_FIRST = new Set(['Українська музика', 'Релігійні']);
+/** Genre categories: a station tagged "news,music,pop" is a music station that also airs news. */
+const MUSIC_CATEGORIES = new Set(['Українська музика', 'Поп', 'Танцювальна та електронна', 'Рок', 'Хіп-хоп і R&B', 'Джаз і блюз', 'Класична', 'Релакс і лаунж', 'Ретро', 'Кантрі та фолк', 'Шансон та естрада']);
+const NEWS = 'Новини та розмовні';
+
 export function categoryForStation(tags: string | undefined, name = ''): string {
   const list = (tags ?? '').split(',').map((t) => t.trim()).filter(Boolean);
-  for (const [category, re] of CATEGORY_RULES) if (list.some((t) => re.test(t))) return category;
+  for (const [category, re] of CATEGORY_RULES) if (NAME_FIRST.has(category) && re.test(name)) return category;
+  const musicTagged = list.some((t) => /^music$/i.test(t)) || CATEGORY_RULES.some(([c, re]) => MUSIC_CATEGORIES.has(c) && list.some((t) => re.test(t)));
+  for (const [category, re] of CATEGORY_RULES) {
+    if (category === NEWS && musicTagged) continue;
+    if (list.some((t) => re.test(t))) return category;
+  }
   for (const [category, re] of CATEGORY_RULES) if (re.test(name)) return category;
   return RB_FALLBACK_CATEGORY;
 }
