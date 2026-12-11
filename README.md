@@ -102,7 +102,7 @@ Notes:
 - Without `-s`, npm prints its own banner lines around the hash. Copy only the `scrypt$…` line.
 - Locally, data is stored in `backend/data/`.
 - Use `localhost`, not `127.0.0.1` or a LAN IP. With `COOKIE_SECURE=true`, browsers accept the session cookie over plain HTTP only on `localhost`; otherwise set `COOKIE_SECURE=false` in `backend/.env`.
-- Port 4100 busy (another project)? Set another `PORT` in `backend/.env`: the Vite dev proxy reads the port from that file, nothing else to change. `VITE_API_PROXY=http://host:port` overrides it.
+- Port 4100 busy (another project)? Set another `PORT` in `backend/.env`: the Vite dev proxy reads the port from that file, nothing else to change. `VITE_API_PROXY=http://host:port` overrides it. The UI port (5180) is set in `frontend/vite.config.ts` with `strictPort`, so Vite stops with an error instead of moving to another port.
 
 Without `GITHUB_TOKEN` the catalog is read anonymously (GitHub allows 60 requests/hour). You can edit,
 validate and preview, but not publish.

@@ -13,7 +13,9 @@ function backendTarget(): string {
 export default defineConfig({
   plugins: [react()],
   server: {
+    // 5173/4000 are often taken by other local projects; fail loudly instead of silently moving to another port.
     port: 5180,
+    strictPort: true,
     proxy: { '/api': { target: backendTarget(), changeOrigin: false } },
   },
   build: {
