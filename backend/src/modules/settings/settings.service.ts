@@ -17,7 +17,7 @@ export interface AppSettings {
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
-  monitoring: { enabled: false, intervalMinutes: 60, concurrency: 4, timeoutMs: 10000, retries: 1, perHostDelayMs: 500 },
+  monitoring: { enabled: false, intervalMinutes: 60, concurrency: 4, timeoutMs: 10000, retries: 1, perHostDelayMs: 2000 },
 };
 
 export class SettingsService {

@@ -6,6 +6,7 @@ import { logger } from '../../lib/logger.js';
 import { openSafe, readLimited, UpstreamTimeoutError } from '../../lib/safeHttp.js';
 import { BlockedUrlError } from '../../lib/ssrf.js';
 import { urlScheme } from '../../lib/m3u.js';
+import { bodySnippet, isRateLimited } from '../monitoring/checker.js';
 import type { Ctx } from '../../context.js';
 import { h } from '../../middleware/http.js';
 import { detectKind, looksLikeM3u, rewriteHls, safeContentType, upstreamHeaders, type MediaKind } from './media.js';
@@ -48,10 +49,37 @@ const UPSTREAM_HINTS: Record<number, string> = {
   451: 'unavailable in this region',
 };
 
-export function upstreamStatusMessage(code: number): string {
-  const hint = UPSTREAM_HINTS[code] ?? (code >= 500 ? 'the stream server has a problem' : null);
-  return `The stream server answered HTTP ${code}${hint ? ` (${hint})` : ''}`;
+/** `detail`: readable start of the upstream error body, which often carries the real reason. */
+export function upstreamStatusMessage(code: number, detail?: string | null): string {
+  const hint = isRateLimited(code, detail ?? null) && code !== 429
+    ? "the stream server's own source limits its requests (HTTP 429); it usually works again after a short wait"
+    : (UPSTREAM_HINTS[code] ?? (code >= 500 ? 'the stream server has a problem' : null));
+  return `The stream server answered HTTP ${code}${hint ? ` (${hint})` : ''}${detail ? `: ${detail}` : ''}`;
 }
+
+const ERROR_BODY_BYTES = 2048;
+
+/** Reads the start of an upstream error body and closes the response. */
+async function errorDetail(up: IncomingMessage): Promise<string | null> {
+  const contentType = String(up.headers['content-type'] ?? '') || null;
+  const { body } = await readLimited(up, ERROR_BODY_BYTES, 5_000).catch(() => ({ body: Buffer.alloc(0) }));
+  up.destroy();
+  return bodySnippet(body, contentType);
+}
+
+/** Pauses before each retry of a 5xx / 429 upstream answer. */
+const ENTRY_RETRY_DELAYS_MS = [1500, 3000];
+const RESOURCE_RETRY_DELAYS_MS = [1000];
+
+const sleep = (ms: number, signal: AbortSignal) =>
+  new Promise<void>((resolve) => {
+    if (signal.aborted) return resolve();
+    const t = setTimeout(resolve, ms);
+    signal.addEventListener('abort', () => {
+      clearTimeout(t);
+      resolve();
+    }, { once: true });
+  });
 
 function describe(e: unknown): string {
   if (e instanceof UpstreamTimeoutError) return 'The stream server did not answer in time';
@@ -134,6 +162,7 @@ export function playerRoutes(ctx: Ctx) {
       const kind = detectKind(contentType, body, finalUrl);
       const ok = code >= 200 && code < 300;
       const html = /text\/html/i.test(contentType ?? '') && kind === 'unknown';
+      const detail = ok ? null : bodySnippet(body, contentType);
       res.json({
         ...base,
         playable: ok && !html && kind !== 'dash',
@@ -141,14 +170,15 @@ export function playerRoutes(ctx: Ctx) {
         contentType,
         httpCode: code,
         finalUrl,
-        error: !ok ? upstreamStatusMessage(code) : html ? 'The link returns a web page, not a stream' : kind === 'dash' ? 'MPEG-DASH streams are not supported by the browser player' : null,
+        rateLimited: !ok && isRateLimited(code, detail),
+        error: !ok ? upstreamStatusMessage(code, detail) : html ? 'The link returns a web page, not a stream' : kind === 'dash' ? 'MPEG-DASH streams are not supported by the browser player' : null,
       });
     } catch (e) {
       res.json({ ...base, playable: false, kind: detectKind(null, Buffer.alloc(0), entry.url), contentType: null, error: describe(e) });
     }
   }));
 
-  async function proxy(req: Request, res: Response, uid: string, url: string, headers: Record<string, string>) {
+  async function proxy(req: Request, res: Response, uid: string, url: string, headers: Record<string, string>, retryDelays: number[]) {
     const fail = (message: string, status = 502, upstreamStatus?: number) => {
       logger.warn('player upstream error', { uid, url: logUrl(url), status, upstreamStatus, message });
       if (upstreamStatus) res.setHeader('X-Upstream-Status', String(upstreamStatus));
@@ -175,17 +205,27 @@ export function playerRoutes(ctx: Ctx) {
       const range: Record<string, string> = typeof req.headers.range === 'string' && /^bytes=\d*-\d*$/.test(req.headers.range) ? { Range: req.headers.range } : {};
       let up: IncomingMessage;
       let finalUrl: string;
-      try {
-        ({ res: up, finalUrl } = await openSafe(url, { headers: { Accept: '*/*', 'Icy-MetaData': '0', ...headers, ...range }, allowPrivate: ctx.config.monitor.allowPrivateNetworks, timeoutMs: CONNECT_TIMEOUT_MS, signal: ac.signal }));
-      } catch (e) {
-        throw fail(describe(e), e instanceof BlockedUrlError ? 403 : 502);
+      let code = 0;
+      // A 5xx / 429 is often momentary (a relaying script whose source is rate-limited, an
+      // overloaded origin): retry a few times before giving up, so the user need not press Retry.
+      for (let attempt = 0; ; attempt++) {
+        try {
+          ({ res: up, finalUrl } = await openSafe(url, { headers: { Accept: '*/*', 'Icy-MetaData': '0', ...headers, ...range }, allowPrivate: ctx.config.monitor.allowPrivateNetworks, timeoutMs: CONNECT_TIMEOUT_MS, signal: ac.signal }));
+        } catch (e) {
+          throw fail(describe(e), e instanceof BlockedUrlError ? 403 : 502);
+        }
+        code = up.statusCode ?? 0;
+        if (code >= 200 && code < 300) break;
+        const detail = await errorDetail(up);
+        const delay = retryDelays[attempt];
+        if ((code >= 500 || code === 429) && delay !== undefined && !ac.signal.aborted) {
+          logger.debug('player upstream retry', { uid, url: logUrl(url), upstreamStatus: code, attempt: attempt + 1 });
+          await sleep(delay, ac.signal);
+          if (!ac.signal.aborted) continue;
+        }
+        throw fail(upstreamStatusMessage(code, detail), proxiedErrorStatus(code), code);
       }
-      const code = up.statusCode ?? 0;
       const contentType = String(up.headers['content-type'] ?? '') || null;
-      if (code < 200 || code >= 300) {
-        up.destroy();
-        throw fail(upstreamStatusMessage(code), proxiedErrorStatus(code), code);
-      }
       const first = await firstChunk(up, IDLE_TIMEOUT_MS).catch((e) => {
         throw fail(describe(e));
       });
@@ -252,7 +292,7 @@ export function playerRoutes(ctx: Ctx) {
     const scheme = urlScheme(entry.url);
     if (scheme !== 'http' && scheme !== 'https') throw upstreamError(`${scheme ?? 'This'} streams cannot be played in a browser`, 415);
     logger.debug('player proxy', { uid, url: entry.url });
-    await proxy(req, res, uid, entry.url, headers);
+    await proxy(req, res, uid, entry.url, headers, ENTRY_RETRY_DELAYS_MS);
   }));
 
   r.get('/:uid/r', h(async (req, res) => {
@@ -276,7 +316,7 @@ export function playerRoutes(ctx: Ctx) {
     } catch {
       throw notFound('Channel not found');
     }
-    await proxy(req, res, uid, url, headers);
+    await proxy(req, res, uid, url, headers, RESOURCE_RETRY_DELAYS_MS);
   }));
 
   return r;

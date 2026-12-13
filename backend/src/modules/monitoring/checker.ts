@@ -26,6 +26,8 @@ export interface CheckResult {
   finalUrl: string | null;
   contentType: string | null;
   error: string | null;
+  /** The server (or the source it relays) limits the request rate: a temporary failure. */
+  rateLimited?: boolean;
 }
 
 interface RawResponse {
@@ -40,6 +42,36 @@ interface RawResponse {
 class TimeoutError extends Error {}
 
 const DEFAULT_UA = 'Mozilla/5.0 (Linux; Android 14) GuralTV-Admin-StreamCheck/1.0';
+/** How much of an error response body is read to explain the failure. */
+const ERROR_BODY_BYTES = 2048;
+
+/**
+ * Short readable text of an error response body (HTML tags stripped), or null when the body is
+ * empty or binary. Restreaming scripts put the real reason there, e.g. "... HTTP 429".
+ */
+export function bodySnippet(body: Buffer, contentType: string | null, max = 160): string | null {
+  if (!body.length) return null;
+  if (contentType && !/^(text\/|application\/(json|xml|problem\+json))/i.test(contentType)) return null;
+  const text = body
+    .toString('utf8')
+    .replace(/<(script|style)[\s\S]*?<\/\1>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  // eslint-disable-next-line no-control-regex
+  if (!text || /[\u0000-\u0008\u000e-\u001f]/.test(text)) return null;
+  return text.length > max ? `${text.slice(0, max)}…` : text;
+}
+
+/**
+ * True when the answer means "too many requests": a real 429, or a 5xx whose body says the
+ * relaying script got a 429 (or a rate limit) from its own source.
+ */
+export function isRateLimited(code: number, snippet: string | null): boolean {
+  if (code === 429) return true;
+  return code >= 500 && !!snippet && /\b429\b|too many requests|rate.?limit/i.test(snippet);
+}
 
 /** One HTTP request to a validated, IP-pinned target. Reads at most maxBytes of the body. */
 async function requestOnce(rawUrl: string, method: 'HEAD' | 'GET', o: Required<Pick<CheckOptions, 'timeoutMs' | 'maxBytes'>> & CheckOptions, deadline: number): Promise<RawResponse> {
@@ -64,15 +96,18 @@ async function requestOnce(rawUrl: string, method: 'HEAD' | 'GET', o: Required<P
         resolve({ code: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks), finalUrl: target.url.toString(), truncated });
         res.destroy();
       };
-      if (method === 'HEAD' || (res.statusCode ?? 0) >= 300) {
+      const status = res.statusCode ?? 0;
+      if (method === 'HEAD' || (status >= 300 && status < 400)) {
         res.resume();
         done();
         return;
       }
+      // Error answers: read only the start of the body, enough to explain the failure.
+      const limit = status >= 400 ? Math.min(o.maxBytes, ERROR_BODY_BYTES) : o.maxBytes;
       res.on('data', (c: Buffer) => {
         chunks.push(c);
         size += c.length;
-        if (size >= o.maxBytes) {
+        if (size >= limit) {
           truncated = true;
           done(); // never download whole streams
         }
@@ -160,14 +195,21 @@ export async function checkStream(url: string, opts: CheckOptions): Promise<Chec
       }
       return { status: 'online', httpCode: res.code, responseTimeMs: elapsed(), method: 'GET', finalUrl: res.finalUrl, contentType, error: null };
     }
+    const snippet = bodySnippet(res.body, contentType);
+    const rateLimited = isRateLimited(res.code, snippet);
+    let error = `HTTP ${res.code}${snippet ? `: ${snippet}` : ''}`;
+    if (res.code === 429) error = 'Rate limited by the server';
+    else if (rateLimited) error = `HTTP ${res.code}: the server's own source rate-limits it (temporary)${snippet ? ` — ${snippet}` : ''}`;
     return {
-      status: res.code === 429 ? 'error' : 'offline',
+      // 4xx: the stream is gone or refused; 5xx: the server failed this time and may work on retry.
+      status: res.code >= 500 || rateLimited ? 'error' : 'offline',
       httpCode: res.code,
       responseTimeMs: elapsed(),
       method: 'GET',
       finalUrl: res.finalUrl,
       contentType,
-      error: res.code === 429 ? 'Rate limited by the server' : `HTTP ${res.code}`,
+      error,
+      ...(rateLimited ? { rateLimited: true } : {}),
     };
   } catch (e) {
     return { ...classifyError(e), httpCode: null, responseTimeMs: elapsed(), method: 'GET', finalUrl: null, contentType: null };

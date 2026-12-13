@@ -7,6 +7,7 @@ import { login, PASSWORD, setup } from '../helpers/app.js';
 let server: http.Server;
 let base = '';
 let endlessClosed = 0;
+let flakyFailures = 0;
 const seen: http.IncomingHttpHeaders[] = [];
 const FILE = Buffer.alloc(1000, 7);
 
@@ -47,6 +48,11 @@ beforeAll(async () => {
         endlessClosed++;
       });
       return;
+    }
+    if (u === '/flaky') {
+      // a relay that fails while its source rate-limits it, then works
+      if (flakyFailures-- > 0) return void res.writeHead(500, { 'content-type': 'text/html' }).end('Stream error: HTTP 429');
+      return void res.writeHead(200, { 'content-type': 'audio/mpeg' }).end(Buffer.alloc(512, 0xff));
     }
     if (u === '/forbidden.m3u8') return void res.writeHead(403, { 'content-type': 'text/html' }).end('<!doctype html>denied');
     if (u === '/page') return void res.writeHead(200, { 'content-type': 'text/html' }).end('<!doctype html><script>alert(1)</script>');
@@ -145,6 +151,25 @@ describe('in-browser player', () => {
     expect(res.body.error.code).toBe('UPSTREAM_ERROR');
     expect(res.body.error.message).toMatch(/HTTP 403 \(access denied/);
   });
+
+  it('retries a momentary 5xx of the stream server before failing', async () => {
+    const { api, agent } = await withChannel();
+    const radio = await api.post('/api/radio', { playlistId: 'default-radio', name: 'Flaky FM', url: `${base}/flaky`, group: 'Test' }).expect(201);
+
+    flakyFailures = 1;
+    const info = await api.get(`/api/play/${radio.body.uid}/info`).expect(200);
+    expect(info.body.rateLimited).toBe(true);
+    expect(info.body.error).toMatch(/source limits its requests.*HTTP 429/);
+
+    flakyFailures = 1;
+    const audio = await agent.get(`/api/play/${radio.body.uid}/stream`).buffer(true).parse(binary).expect(200);
+    expect((audio.body as Buffer).length).toBe(512);
+
+    flakyFailures = 10; // more failures than retries: the reason reaches the player
+    const res = await agent.get(`/api/play/${radio.body.uid}/stream`).expect(500);
+    expect(res.body.error.message).toMatch(/source limits its requests.*Stream error: HTTP 429/);
+    flakyFailures = 0;
+  }, 15_000);
 
     it('blocks private addresses unless explicitly allowed (SSRF)', async () => {
     const { api, uid } = await withChannel({});

@@ -29,6 +29,11 @@ export interface Job {
 
 type Checker = typeof checkStream;
 
+/** Pause after a rate-limited answer (multiplied by the attempt number). */
+const RATE_LIMIT_BACKOFF_MS = 3000;
+/** Pause before retrying a 5xx answer. */
+const SERVER_ERROR_RETRY_MS = 1500;
+
 /**
  * Runs stream checks in the background: a bounded worker pool with a minimum delay between
  * requests to the same host. Results are keyed by stream URL (the thing being checked) and kept
@@ -150,6 +155,17 @@ export class MonitoringService {
     if (at > now) await new Promise((r) => setTimeout(r, at - now));
   }
 
+  /** Pushes the next allowed request to the URL's host at least `ms` into the future. */
+  private penalizeHost(url: string, ms: number) {
+    let host = '';
+    try {
+      host = new URL(url).host;
+    } catch {
+      return;
+    }
+    this.hostNext.set(host, Math.max(this.hostNext.get(host) ?? 0, Date.now() + ms));
+  }
+
   /** Checks one stream (bounded by the timeout and retries); used by jobs and single checks. */
   async checkOne(e: Pick<EntryView, 'url' | 'userAgent' | 'referrer'>): Promise<StoredResult> {
     const m = this.settings.get().monitoring;
@@ -161,7 +177,15 @@ export class MonitoringService {
         await this.hostSlot(e.url);
         result = await this.checker(e.url, { timeoutMs: m.timeoutMs, allowPrivate: this.allowPrivate, userAgent: e.userAgent, referrer: e.referrer });
         if (result.status === 'online' || result.status === 'unknown') break;
-        if (result.httpCode === 429) await new Promise((r) => setTimeout(r, 2000 * (attempt + 1)));
+        if (result.rateLimited) {
+          // Every request makes a relaying server ask its source again: back off this host for
+          // all workers, not only this retry, so the job does not keep the limit alive.
+          const wait = RATE_LIMIT_BACKOFF_MS * (attempt + 1);
+          this.penalizeHost(e.url, wait);
+          if (attempt < m.retries) await new Promise((r) => setTimeout(r, wait));
+        } else if (result.status === 'error' && (result.httpCode ?? 0) >= 500 && attempt < m.retries) {
+          await new Promise((r) => setTimeout(r, SERVER_ERROR_RETRY_MS));
+        }
       }
       const prev = this.results.get()[e.url];
       const now = new Date().toISOString();

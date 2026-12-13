@@ -31,6 +31,8 @@ beforeAll(async () => {
     }
     if (url === '/redirect') return res.writeHead(302, { location: '/ok' }).end();
     if (url === '/hang') return; // never answers
+    if (url === '/relay-limited') return res.writeHead(500, { 'content-type': 'text/html; charset=UTF-8' }).end('Ошибка получения потока: Ошибка получения страницы: HTTP 429 ');
+    if (url === '/broken') return res.writeHead(503, { 'content-type': 'text/html' }).end('<html><body><h1>Service Unavailable</h1></body></html>');
     if (url === '/fake.m3u8') return res.writeHead(200, { 'content-type': 'text/html' }).end('<html>login</html>');
     res.writeHead(404).end();
   });
@@ -62,6 +64,19 @@ describe('stream checker', () => {
     expect(r.status).toBe('online');
     await new Promise((res) => setTimeout(res, 100));
     expect(bytesSent).toBeLessThan(512 * 1024);
+  });
+
+  it('reports a relay whose source is rate-limited as a temporary error, with the reason', async () => {
+    const r = await checkStream(`${base}/relay-limited`, opts);
+    expect(r).toMatchObject({ status: 'error', httpCode: 500, rateLimited: true });
+    expect(r.error).toMatch(/rate-limits/);
+    expect(r.error).toContain('HTTP 429');
+  });
+
+  it('reports other 5xx answers as errors with the body text, not as offline', async () => {
+    const r = await checkStream(`${base}/broken`, opts);
+    expect(r).toMatchObject({ status: 'error', httpCode: 503, error: 'HTTP 503: Service Unavailable' });
+    expect(r.rateLimited).toBeUndefined();
   });
 
   it('follows redirects, reports offline and timeouts', async () => {
