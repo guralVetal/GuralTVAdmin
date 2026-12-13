@@ -29,11 +29,13 @@ export function useInvalidateCatalog() {
   };
 }
 
-export function useEntries(kind: ContentType, params: Record<string, unknown>) {
+/** `live`: refetch every 2 s (while a stream check runs, so statuses update as they come in). */
+export function useEntries(kind: ContentType, params: Record<string, unknown>, live = false) {
   return useQuery({
     queryKey: ['entries', kind, params],
     queryFn: async () => (await api.get<Paged<Entry>>(entryBase(kind), { params })).data,
     placeholderData: keepPreviousData,
+    refetchInterval: live ? 2000 : false,
   });
 }
 

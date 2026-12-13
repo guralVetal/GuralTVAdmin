@@ -18,7 +18,7 @@ import {
   Trash2,
   Tv,
 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { PlayButton, PlayIcon, playLabel } from '../../player/PlayButton';
 import { canPlayInBrowser, usePlayer } from '../../player/PlayerProvider';
@@ -29,7 +29,7 @@ import { PageHeader } from '../../components/PageHeader';
 import { PendingBanner } from '../../components/PendingBanner';
 import { CategoryPickModal, CopyToPlaylistModal } from '../../components/PickModals';
 import { STATUS_OPTIONS, StatusTag } from '../../components/StatusTag';
-import { entryBase, useAction, useCategories, useEntries, useEntryActions, useInvalidateCatalog, usePlaylists } from '../../hooks/queries';
+import { entryBase, useAction, useCategories, useEntries, useEntryActions, useInvalidateCatalog, useMonitoringJob, usePlaylists } from '../../hooks/queries';
 import { errorMessage } from '../../services/api';
 import { api } from '../../services/api';
 import type { ContentType, Entry } from '../../types';
@@ -64,7 +64,10 @@ export function EntriesPage({ kind }: { kind: ContentType }) {
   }, [sp]);
 
   const params = { page, pageSize, search: debounced || undefined, playlistId, category, status, disabled };
-  const { data, isFetching } = useEntries(kind, params);
+  const { data: jobData } = useMonitoringJob();
+  const job = jobData?.job;
+  const checking = job?.status === 'running';
+  const { data, isFetching } = useEntries(kind, params, checking);
   const { data: playlists } = usePlaylists();
   const { data: cats } = useCategories(kind);
   const actions = useEntryActions(kind);
@@ -83,6 +86,18 @@ export function EntriesPage({ kind }: { kind: ContentType }) {
   };
 
   const bulkCheck = useAction(() => api.post('/monitoring/check-selected', { ids: selected }), 'Check started in the background');
+
+  // When a check finishes, load the final statuses (the last poll may have run just before).
+  // A short job can also finish between two polls: a new finished job counts as well.
+  const seen = useRef<{ id: string | null; checking: boolean } | null>(null);
+  useEffect(() => {
+    if (!jobData) return;
+    const id = job?.id ?? null;
+    const prev = seen.current;
+    if (prev && !checking && (prev.checking || id !== prev.id)) invalidate();
+    seen.current = { id, checking };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [jobData, job?.id, checking]);
   const bulkAssign = useAction((categoryId: string) => api.post(`/categories/${categoryId}/assign`, { uids: selected }), 'Category updated');
 
   const confirmDelete = (e: Entry) =>
@@ -223,11 +238,16 @@ export function EntriesPage({ kind }: { kind: ContentType }) {
           <Select allowClear placeholder="Status" style={{ width: 130 }} value={status} onChange={(v) => setFilter('status', v)} options={STATUS_OPTIONS} />
           <Select allowClear placeholder="State" style={{ width: 120 }} value={disabled} onChange={(v) => setFilter('disabled', v)} options={[{ value: 'false', label: 'Enabled' }, { value: 'true', label: 'Disabled' }]} />
           {!playlistId && <Typography.Text type="secondary" className="small">Select a playlist to reorder</Typography.Text>}
+          {checking && job && (
+            <Tag color="processing" icon={<Activity size={12} style={{ marginRight: 4 }} />}>
+              Checking streams {job.done}/{job.total}
+            </Tag>
+          )}
         </div>
         {selected.length > 0 && (
           <div className="bulk-bar">
             <span>{selected.length} selected</span>
-            <Button size="small" icon={<Activity size={14} />} onClick={() => bulkCheck.mutate(undefined)}>Check streams</Button>
+            <Button size="small" icon={<Activity size={14} />} disabled={checking} loading={bulkCheck.isPending} onClick={() => bulkCheck.mutate(undefined)}>Check streams</Button>
             <Button size="small" icon={<FolderInput size={14} />} onClick={() => setMoving(true)}>Change category</Button>
             <Button size="small" onClick={() => void bulkState(false)}>Enable</Button>
             <Button size="small" onClick={() => void bulkState(true)}>Disable</Button>
