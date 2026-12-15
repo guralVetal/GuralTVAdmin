@@ -110,8 +110,10 @@ describe('import from Radio Browser', () => {
 
     const prev = await api.post('/api/playlists/import/preview', { playlistId: 'radio-en', content: r.body.content }).expect(200);
     expect(prev.body.entries.every((e: { type: string; valid: boolean }) => e.type === 'RADIO' && e.valid)).toBe(true);
+    // The categories picked are the source's own ones.
+    const groups = [...new Set(prev.body.entries.map((e: { sourceGroup: string }) => e.sourceGroup))];
     await api
-      .post('/api/playlists/import', { playlistId: 'radio-en', content: r.body.content, mode: 'merge', selected: [0, 1], groups: ['Релакс і джаз', 'Новини'], radioBrowser: r.body.options })
+      .post('/api/playlists/import', { playlistId: 'radio-en', content: r.body.content, mode: 'merge', selected: [0, 1], groups, radioBrowser: r.body.options })
       .expect(200);
     const p = (await api.get('/api/playlists/radio-en').expect(200)).body;
     expect(p.items.map((e: { name: string }) => e.name).sort()).toEqual(['Jazz US', 'Talk GB']);

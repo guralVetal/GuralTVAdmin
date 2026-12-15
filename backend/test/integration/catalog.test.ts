@@ -133,7 +133,7 @@ describe('catalog management and publishing', () => {
   it('imports an M3U with preview, duplicate detection, merge and explicit replace', async () => {
     const { agent } = await setup();
     const api = await login(agent);
-    const content = '#EXTM3U\n#EXTINF:-1 tvg-id="New.ua" group-title="Нові",New\nhttps://new.example/a.m3u8\n#EXTINF:-1 tvg-id="Avers.ua",Avers dup\nhttps://avers.pp.ua/hls/efir.m3u8\n#EXTINF:-1,Bad\nftp://x/y\n';
+    const content = '#EXTM3U\n#EXTINF:-1 tvg-id="New.ua" group-title="Нові",New\nhttps://new.example/a.m3u8\n#EXTINF:-1 tvg-id="Avers.ua",Avers\nhttps://avers.pp.ua/hls/efir.m3u8\n#EXTINF:-1,Bad\nftp://x/y\n';
     const prev = await api.post('/api/playlists/import/preview', { playlistId: 'default-tv', content }).expect(200);
     expect(prev.body.summary).toMatchObject({ total: 2, duplicates: 1, errors: 1 });
     await api.post('/api/playlists/import', { playlistId: 'default-tv', content, mode: 'replace', selected: [0] }).expect(400);
@@ -161,10 +161,11 @@ describe('catalog management and publishing', () => {
     const content =
       '#EXTM3U\n' +
       '#EXTINF:-1 tvg-id="Avers.ua" group-title="Інше",Avers\n#EXTVLCOPT:http-user-agent=NewUA\n#EXTVLCOPT:http-referrer=https://avers.example/\nhttps://avers.example/moved.m3u8\n' +
-      '#EXTINF:-1 tvg-id="Avers.ua",Avers again\nhttps://avers.example/other.m3u8\n' +
-      '#EXTINF:-1 tvg-id="Avers.ua",Avers same\nhttps://avers.pp.ua/hls/efir.m3u8\n';
+      '#EXTINF:-1 tvg-id="Avers.ua",Avers\nhttps://avers.example/other.m3u8\n' +
+      '#EXTINF:-1 tvg-id="Avers.ua",Avers\nhttps://avers.pp.ua/hls/efir.m3u8\n';
     const prev = await api.post('/api/playlists/import/preview', { playlistId: 'default-tv', content }).expect(200);
     expect(prev.body.entries[0].duplicateOf).toMatchObject({ uid: before.uid, match: 'identity', url: before.url });
+    expect(prev.body.entries[1].duplicateInFile).toBe(0);
     expect(prev.body.entries[2].duplicateOf).toMatchObject({ match: 'url' });
     expect(prev.body.summary.urlChanges).toBe(1);
 
@@ -179,6 +180,33 @@ describe('catalog management and publishing', () => {
     expect(after[0]).toMatchObject({ uid: before.uid, url: 'https://avers.example/moved.m3u8', group: before.group, name: 'Avers' });
     const full = await api.get(`/api/channels/${before.uid}`).expect(200);
     expect(full.body.directives).toEqual(['#EXTVLCOPT:http-user-agent=NewUA', '#EXTVLCOPT:http-referrer=https://avers.example/']);
+  });
+
+  it('matches imported channels by name and tag together', async () => {
+    const { agent } = await setup();
+    const api = await login(agent);
+    const avers = (await api.get('/api/channels?playlistId=default-tv').expect(200)).body.items.find((i: { name: string }) => i.name === 'Avers');
+    const content =
+      '#EXTM3U\n' +
+      '#EXTINF:-1 tvg-id="avers.UA",AVERS\nhttps://avers.pp.ua/hls/efir.m3u8\n' + // name, tag, URL: duplicate
+      '#EXTINF:-1 tvg-id="Avers.ua",Avers HD\nhttps://avers.example/hd.m3u8\n' + // same tag, other name: new
+      '#EXTINF:-1 tvg-id="AversTwo.ua",Avers\nhttps://avers.example/two.m3u8\n' + // same name, other tag: new
+      '#EXTINF:-1 tvg-id="Plus.ua",NTK Plus\nhttps://avers.pp.ua/hls/efir.m3u8\n' + // same URL only: new
+      '#EXTINF:-1 tvg-id="Avers.ua",Kanal Avers\nhttps://avers.pp.ua/hls/efir.m3u8\n'; // same tag and URL, other name: identity conflict wins
+    const prev = await api.post('/api/playlists/import/preview', { playlistId: 'default-tv', content }).expect(200);
+    const e = prev.body.entries;
+    expect(e[0].duplicateOf).toMatchObject({ uid: avers.uid, match: 'url' });
+    expect(e[1]).toMatchObject({ duplicateOf: null, conflict: { uid: avers.uid, match: 'identity' } });
+    expect(e[2]).toMatchObject({ duplicateOf: null, duplicateInFile: null });
+    expect(e[3]).toMatchObject({ duplicateOf: null, conflict: { match: 'url' } });
+    expect(e[4]).toMatchObject({ duplicateOf: null, conflict: { uid: avers.uid, match: 'identity' } });
+    const res = await api.post('/api/playlists/import', { playlistId: 'default-tv', content, mode: 'merge', selected: [0, 2, 3], updateUrls: true }).expect(200);
+    expect(res.body).toMatchObject({ added: 2, updated: 0, skipped: 1 });
+
+    // Two new rows of one file with the same tag but other names would share one app identity.
+    const twins = '#EXTM3U\n#EXTINF:-1 tvg-id="Twin HD UA",Twin HD UA\nhttps://t.example/1.m3u8\n#EXTINF:-1 tvg-id="Twin HD UA",Kanal Twin\nhttps://t.example/2.m3u8\n';
+    const tw = await api.post('/api/playlists/import/preview', { playlistId: 'default-tv', content: twins }).expect(200);
+    expect(tw.body.entries.map((x: { identityInFile: number | null }) => x.identityInFile)).toEqual([null, 0]);
   });
 
   it('detects remote changes, keeps local changes on conflict and re-applies them after refresh', async () => {

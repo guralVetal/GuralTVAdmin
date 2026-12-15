@@ -1,6 +1,6 @@
 import express, { Router } from 'express';
 import { z } from 'zod';
-import { classify, stableKey } from '../../lib/classify.js';
+import { classify, importKey, stableKey } from '../../lib/classify.js';
 import { badRequest } from '../../lib/errors.js';
 import { CATALOG_STREAM_SCHEMES, entryGroup, entryLogo, parseM3u, urlScheme } from '../../lib/m3u.js';
 import type { Ctx } from '../../context.js';
@@ -179,25 +179,31 @@ export function playlistRoutes(ctx: Ctx, fetcher: typeof fetchText = fetchText) 
       const base = keepRadio ? { ...e, attributes: { ...e.attributes, radio: 'true' } } : e;
       return applyFields({ ...base, uid: '' } as CatalogEntry, { group });
     });
-    const seenUrls = new Map<string, number>();
+    // A repeated row is one with the same name and tag (tvg-id) as an earlier row of the file.
     const seenKeys = new Map<string, number>();
+    // App identity (tvg-id, else name) of rows that would be added as new: two of them must not share one.
+    const newIdentities = new Map<string, number>();
     const entries = doc.entries.map((e, index) => {
       const type = classify({ ...e, attributes: { ...e.attributes, 'group-title': sourceGroups[index] ?? '' } }, pType === 'MIXED' ? null : pType);
-      const key = stableKey(e, type);
       const issues: string[] = [];
       if (!CATALOG_STREAM_SCHEMES.includes(urlScheme(e.url) ?? '')) issues.push('URL scheme not accepted by the catalog CI');
       if (!entryGroup(e)) issues.push('No category');
-      const u = e.url.toLowerCase();
-      const dupInFile = seenUrls.has(u) ? seenUrls.get(u)! : seenKeys.has(key) ? seenKeys.get(key)! : null;
-      seenUrls.set(u, index);
-      seenKeys.set(key, index);
-      const dup = ctx.catalog.findDuplicates(playlistId, e);
+      const key = importKey(e);
+      const dupInFile = seenKeys.get(key) ?? null;
+      if (dupInFile === null) seenKeys.set(key, index);
+      const { match: dup, conflict } = ctx.catalog.findImportMatch(playlistId, e);
+      let identityInFile: number | null = null;
+      if (!dup && dupInFile === null) {
+        const identity = stableKey(e, classify(e, pType === 'MIXED' ? null : pType));
+        identityInFile = newIdentities.get(identity) ?? null;
+        if (identityInFile === null) newIdentities.set(identity, index);
+      }
       return {
         index,
         name: e.name,
         url: e.url,
         group: entryGroup(e),
-        sourceGroup: sourceGroups[index],
+        sourceGroup: sourceGroups[index] ?? '',
         logo: entryLogo(e),
         tvgId: e.attributes['tvg-id'] ?? null,
         type,
@@ -207,6 +213,10 @@ export function playlistRoutes(ctx: Ctx, fetcher: typeof fetchText = fetchText) 
         issues,
         duplicateInFile: dupInFile,
         duplicateOf: dup ? { uid: dup.entry.uid, name: dup.entry.name, reason: dup.reason, match: dup.match, url: dup.entry.url } : null,
+        // New by name + tag, yet a current channel has the same app identity (publishing rejects it) or stream URL.
+        conflict: conflict ? { uid: conflict.entry.uid, name: conflict.entry.name, match: conflict.match, url: conflict.entry.url } : null,
+        // A new row with the same app identity as an earlier new row of the file (other name, same tvg-id).
+        identityInFile,
       };
     });
     return { doc, entries, meta };
@@ -224,7 +234,7 @@ export function playlistRoutes(ctx: Ctx, fetcher: typeof fetchText = fetchText) 
         total: entries.length,
         valid: entries.filter((e) => e.valid).length,
         duplicates: entries.filter((e) => e.duplicateOf || e.duplicateInFile !== null).length,
-        // Same channel (tvg-id / name) with a new stream URL: can update the current entry instead of being skipped.
+        // Same channel (name + tag) with a new stream URL: can update the current entry instead of being skipped.
         urlChanges: entries.filter((e) => e.valid && e.duplicateOf?.match === 'identity' && e.duplicateInFile === null).length,
         errors: doc.issues.length,
         currentEntries: ctx.catalog.allEntries({ playlistId: meta.id }).length,
@@ -281,15 +291,19 @@ export function playlistRoutes(ctx: Ctx, fetcher: typeof fetchText = fetchText) 
     if (b.mode === 'replace-groups' && !b.groups?.length) throw badRequest('Choose the categories to replace');
     const { doc, entries } = analyse(b.playlistId, b.content);
     const wanted = new Set(b.selected);
+    // `groups` are the source's own categories: only entries from them are imported.
+    const sourcePicked = b.groups ? new Set(b.groups) : null;
+    const inPicked = (i: number) => !sourcePicked || sourcePicked.has(entries[i].sourceGroup);
     const picked = doc.entries
-      .filter((_, i) => wanted.has(i) && entries[i].valid)
+      .filter((_, i) => wanted.has(i) && entries[i].valid && inPicked(i))
       .map((e) => (b.group ? applyFields({ ...e, uid: '' } as CatalogEntry, { group: b.group }) : e));
     if (!picked.length) throw badRequest('No valid entries selected');
-    // With an assigned category the imported entries land in it, so that is the category to replace.
-    const scope = b.group ? [b.group] : (b.groups ?? []);
+    // Replacing works on catalog categories: the ones the picked source categories map to,
+    // or, with an assigned category, the one the imported entries land in.
+    const scope = b.group ? [b.group] : [...new Set(entries.filter((_, i) => inPicked(i)).map((e) => e.group ?? ''))];
     const result = ctx.catalog.importEntries(user(req), b.playlistId, picked, b.mode, scope, { updateUrls: b.updateUrls });
     if (b.sourceUrl || b.radioBrowser) {
-      const knownGroups = [...new Set(entries.map((e) => e.group ?? ''))];
+      const knownGroups = [...new Set(entries.map((e) => e.sourceGroup))];
       const origin: Pick<PlaylistSource, 'kind' | 'url' | 'radioBrowser'> = b.radioBrowser
         ? { kind: 'radio-browser', url: 'https://www.radio-browser.info', radioBrowser: normaliseRbOptions(b.radioBrowser) }
         : { kind: 'url', url: b.sourceUrl! };

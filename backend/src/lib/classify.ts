@@ -67,6 +67,15 @@ export function stableKey(entry: M3uEntry, type: ContentType): string {
   return `${prefix}:url:${entry.url.trim().toLowerCase()}`;
 }
 
+/**
+ * What an import matches a channel by: its name and its tag (tvg-id) together. Names compare without case,
+ * spaces and punctuation; the tag without case ('' when there is none, so two untagged entries match by name).
+ */
+export function importKey(entry: M3uEntry): string {
+  const tag = entry.attributes['tvg-id']?.trim().toLowerCase() ?? '';
+  return `${normalizeName(entry.name)}\u0000${tag}`;
+}
+
 /** Suggests an iptv-org style tvg-id ("ChannelName.ua") for a new entry. */
 export function suggestTvgId(name: string, country?: string | null): string {
   const base = transliterate(name)

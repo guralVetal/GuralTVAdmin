@@ -33,13 +33,17 @@ type Mode = 'merge' | 'replace-groups' | 'replace';
 
 /** '' stands for entries without a category, both here and in the API. */
 const catLabel = (key: string) => key || '(no category)';
+/** No current channel with the same name and tag (tvg-id): imported as a new channel. */
 const isFresh = (e: ImportPreviewEntry) => e.valid && !e.duplicateOf && e.duplicateInFile === null;
-/** Same channel (tvg-id / name) as a current entry but with another stream URL: importing it updates that URL. */
+/** Same channel (name + tag) as a current entry but with another stream URL: importing it updates that URL. */
 const isUrlUpdate = (e: ImportPreviewEntry) => e.valid && e.duplicateOf?.match === 'identity' && e.duplicateInFile === null;
 type ImportResult = { added: number; updated: number; skipped: number; removed: number };
 
+/** One of the source's own categories. */
 interface CategoryRow {
   key: string;
+  /** Catalog categories its entries go to. */
+  targets: string[];
   total: number;
   fresh: number;
   updates: number;
@@ -118,9 +122,10 @@ export function ImportWizard({
     if (!preview) return [];
     const map = new Map<string, CategoryRow>();
     for (const e of preview.entries) {
-      const key = e.group ?? '';
-      const c = map.get(key) ?? { key, total: 0, fresh: 0, updates: 0, duplicates: 0, invalid: 0, isNew: !!remembered?.knownGroups && !remembered.knownGroups.includes(key) };
+      const key = e.sourceGroup;
+      const c = map.get(key) ?? { key, targets: [], total: 0, fresh: 0, updates: 0, duplicates: 0, invalid: 0, isNew: !!remembered?.knownGroups && !remembered.knownGroups.includes(key) };
       c.total++;
+      if (!c.targets.includes(e.group ?? '')) c.targets.push(e.group ?? '');
       if (!e.valid) c.invalid++;
       else if (isUrlUpdate(e)) c.updates++;
       else if (e.duplicateOf || e.duplicateInFile !== null) c.duplicates++;
@@ -133,15 +138,19 @@ export function ImportWizard({
   const missingRemembered = remembered?.groups?.filter((g) => !categories.some((c) => c.key === g)) ?? [];
   const allGroups = categories.length > 0 && groups.length === categories.length;
   const groupSet = useMemo(() => new Set(groups), [groups]);
-  const shownEntries = useMemo(() => (preview?.entries ?? []).filter((e) => groupSet.has(e.group ?? '')), [preview, groupSet]);
+  /** Only the channels of the chosen source categories are offered on the next step. */
+  const shownEntries = useMemo(() => (preview?.entries ?? []).filter((e) => groupSet.has(e.sourceGroup)), [preview, groupSet]);
   const selectedUpdates = useMemo(() => {
     const sel = new Set(selected);
     return (preview?.entries ?? []).filter((e) => sel.has(e.index) && isUrlUpdate(e)).length;
   }, [preview, selected]);
   const visibleCategories = categories.filter((c) => catLabel(c.key).toLowerCase().includes(catSearch.trim().toLowerCase()));
 
-  /** Categories a "replace selected categories" import clears in the target playlist. */
-  const replaceScope = group.trim() ? [group.trim()] : groups;
+  /** Catalog categories a "replace selected categories" import clears: those the chosen source categories map to. */
+  const replaceScope = useMemo(
+    () => (group.trim() ? [group.trim()] : [...new Set(shownEntries.map((e) => e.group ?? ''))]),
+    [group, shownEntries],
+  );
   const replaceRemoves = useMemo(() => {
     if (!preview) return 0;
     const scope = new Set(replaceScope.map((g) => g.toLowerCase()));
@@ -222,7 +231,7 @@ export function ImportWizard({
       const { data } = await api.post<ImportPreview>('/playlists/import/preview', { playlistId, content: f.content, filename: f.name });
       setPreview(data);
       // Pre-select what was picked last time from this link; otherwise every category.
-      const keys = [...new Set(data.entries.map((e) => e.group ?? ''))];
+      const keys = [...new Set(data.entries.map((e) => e.sourceGroup))];
       const saved = savedSource && savedKey(savedSource) === loadedKey(f) ? savedSource.groups : undefined;
       setGroups(saved ? keys.filter((k) => saved.includes(k)) : keys);
       setStep(1);
@@ -234,8 +243,9 @@ export function ImportWizard({
   };
 
   const toReview = () => {
-    // New entries and URL updates of channels already in the playlist are pre-selected; real duplicates are not.
-    setSelected(shownEntries.filter((e) => isFresh(e) || isUrlUpdate(e)).map((e) => e.index));
+    // New entries and URL updates of channels already in the playlist are pre-selected; real duplicates are not,
+    // nor new entries that would take the app identity of another channel (publishing would reject them).
+    setSelected(shownEntries.filter((e) => (isFresh(e) && e.conflict?.match !== 'identity' && e.identityInFile === null) || isUrlUpdate(e)).map((e) => e.index));
     setStep(2);
   };
 
@@ -247,7 +257,7 @@ export function ImportWizard({
 
   const categoryColumns = [
     {
-      title: 'Category',
+      title: 'Source category',
       dataIndex: 'key',
       render: (k: string, c: CategoryRow) => (
         <Space size={6}>
@@ -255,6 +265,12 @@ export function ImportWizard({
           {c.isNew && <Tooltip title="Not in this source at the last import"><Tag color="processing">new</Tag></Tooltip>}
         </Space>
       ),
+    },
+    {
+      title: 'Goes to',
+      dataIndex: 'targets',
+      width: 200,
+      render: (t: string[]) => <span className="muted small">{t.map(catLabel).join(', ')}</span>,
     },
     { title: 'Entries', dataIndex: 'total', width: 90, align: 'right' as const },
     { title: 'To add', dataIndex: 'fresh', width: 90, align: 'right' as const, render: (v: number) => (v ? <b>{v}</b> : <span className="muted">0</span>) },
@@ -291,9 +307,20 @@ export function ImportWizard({
             </Tooltip>
           )}
           {e.duplicateOf && !isUrlUpdate(e) && <Tooltip title={`Already in playlist as "${e.duplicateOf.name}" (${e.duplicateOf.reason})`}><Tag color="warning">duplicate</Tag></Tooltip>}
-          {e.duplicateInFile !== null && <Tooltip title={`Same as row ${e.duplicateInFile + 1}`}><Tag color="warning">repeated</Tag></Tooltip>}
+          {e.duplicateInFile !== null && <Tooltip title={`Same name and tag as row ${e.duplicateInFile + 1}`}><Tag color="warning">repeated</Tag></Tooltip>}
+          {e.conflict?.match === 'identity' && (
+            <Tooltip title={`New by name and tag, but "${e.conflict.name}" already has the same app identity (tvg-id or name). Publishing rejects two channels with one identity: fix the tag or name of one of them.`}>
+              <Tag color="error">identity conflict</Tag>
+            </Tooltip>
+          )}
+          {e.identityInFile !== null && (
+            <Tooltip title={`New by name and tag, but row ${e.identityInFile + 1} has the same app identity (tvg-id or name). Publishing rejects two channels with one identity: import only one of them, or fix the tag in the source.`}>
+              <Tag color="error">identity conflict</Tag>
+            </Tooltip>
+          )}
+          {e.conflict?.match === 'url' && <Tooltip title={`New by name and tag, but "${e.conflict.name}" already uses this stream URL`}><Tag color="warning">same URL</Tag></Tooltip>}
           {e.issues.filter((i) => !i.startsWith('URL')).map((i) => <Tag key={i}>{i}</Tag>)}
-          {e.valid && !e.duplicateOf && e.duplicateInFile === null && !e.issues.length && <Tag color="success">ok</Tag>}
+          {isFresh(e) && !e.conflict && e.identityInFile === null && !e.issues.length && <Tag color="success">new</Tag>}
         </Space>
       ),
     },

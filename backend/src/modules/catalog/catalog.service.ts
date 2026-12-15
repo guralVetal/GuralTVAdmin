@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { classify, stableKey, type ContentType } from '../../lib/classify.js';
+import { classify, importKey, stableKey, type ContentType } from '../../lib/classify.js';
 import { AppError, badRequest, conflict, notFound } from '../../lib/errors.js';
 import { logger } from '../../lib/logger.js';
 import { entryGroup, generateM3u, parseM3u, touch, type M3uEntry } from '../../lib/m3u.js';
@@ -503,6 +503,22 @@ export class CatalogService {
     return null;
   }
 
+  /**
+   * How an imported entry relates to the playlist: a channel is matched by its name and tag (tvg-id) together.
+   * match 'url': name, tag and stream URL are all the same (a real duplicate, skipped).
+   * match 'identity': the same name and tag with another stream URL (importing updates the current entry's URL).
+   * No match by name and tag: the entry is new.
+   */
+  private importMatch(doc: PlaylistDoc, candidate: M3uEntry) {
+    const key = importKey(candidate);
+    const same = doc.entries.filter((e) => importKey(e) === key);
+    if (!same.length) return null;
+    const url = candidate.url.trim().toLowerCase();
+    const exact = same.find((e) => e.url.trim().toLowerCase() === url);
+    if (exact) return { entry: exact, reason: 'the same name, tag (tvg-id) and stream URL', match: 'url' as const };
+    return { entry: same[0], reason: 'the same name and tag (tvg-id) with another stream URL', match: 'identity' as const };
+  }
+
   private assertNoDuplicate(doc: PlaylistDoc, e: M3uEntry, pType: ReturnType<typeof playlistType>, exceptUid?: string) {
     const dup = this.findDuplicate(doc, e, pType, exceptUid);
     if (dup) {
@@ -767,7 +783,9 @@ export class CatalogService {
    * merge: append, skipping duplicates. replace: drop every current entry first.
    * replace-groups: drop only the current entries whose category is in `scope` ('' = no category),
    * so the rest of the playlist stays untouched.
-   * updateUrls: an entry that matches a current one by identity (tvg-id / name) but has another stream URL
+   * Entries are matched by name and tag (tvg-id) together: the same name, tag and URL is a duplicate (skipped);
+   * anything not matching by both name and tag is added as new.
+   * updateUrls: an entry with the same name and tag as a current one but another stream URL
    * updates that entry's URL in place (uid, position, category and manual edits are kept) instead of being skipped.
    */
   importEntries(
@@ -796,7 +814,7 @@ export class CatalogService {
       const touched = new Set<string>();
       for (const e of entries) {
         const entry: CatalogEntry = { ...(touch(e) as M3uEntry), uid: 'n' + randomUUID().replace(/-/g, '').slice(0, 15) };
-        const dup = this.findDuplicate(doc, entry, pType);
+        const dup = this.importMatch(doc, entry);
         if (dup) {
           if (opts.updateUrls && dup.match === 'identity' && !touched.has(dup.entry.uid)) {
             const i = doc.entries.indexOf(dup.entry);
@@ -847,6 +865,24 @@ export class CatalogService {
     const p = this.playlistMeta(playlistId);
     const doc = s.docs[p.id];
     return doc ? this.findDuplicate(doc, e, playlistType(p)) : null;
+  }
+
+  /**
+   * For the import preview: the name + tag match of an entry (see importMatch) and, for an entry that is new
+   * by that rule, a current channel it still collides with (the same app identity or the same stream URL).
+   */
+  findImportMatch(playlistId: string, e: M3uEntry) {
+    const p = this.playlistMeta(playlistId);
+    const doc = this.state().docs[p.id];
+    if (!doc) return { match: null, conflict: null };
+    const match = this.importMatch(doc, e);
+    if (match) return { match, conflict: null };
+    // The identity collision is checked first: publishing rejects it, while a shared URL is only a warning.
+    const pType = playlistType(p);
+    const key = stableKey(e, classify(e, pType));
+    const byKey = doc.entries.find((x) => stableKey(x, classify(x, pType)) === key);
+    if (byKey) return { match, conflict: { entry: byKey, match: 'identity' as const } };
+    return { match, conflict: this.findDuplicate(doc, e, pType) };
   }
 }
 
