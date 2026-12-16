@@ -1,9 +1,12 @@
 import { Alert, Button, Checkbox, Form, Input, InputNumber, Modal, Radio, Result, Segmented, Select, Space, Steps, Table, Tag, Tooltip, Typography, Upload } from 'antd';
-import { FileUp, Link2, Radio as RadioIcon } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { Activity, FileUp, Link2, Radio as RadioIcon, Square } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { StatusTag } from '../../components/StatusTag';
 import { useAction, usePlaylists } from '../../hooks/queries';
+import { PlayIcon, playLabel } from '../../player/PlayButton';
+import { canPlayInBrowser, usePlayer } from '../../player/PlayerProvider';
 import { api, errorMessage } from '../../services/api';
-import type { ImportPreview, ImportPreviewEntry, PlaylistOverview, RadioBrowserOptions } from '../../types';
+import type { ImportPreview, ImportPreviewEntry, PlaylistOverview, RadioBrowserOptions, StreamStatus } from '../../types';
 
 const MAX_SIZE = 20 * 1024 * 1024;
 
@@ -38,6 +41,21 @@ const isFresh = (e: ImportPreviewEntry) => e.valid && !e.duplicateOf && e.duplic
 /** Same channel (name + tag) as a current entry but with another stream URL: importing it updates that URL. */
 const isUrlUpdate = (e: ImportPreviewEntry) => e.valid && e.duplicateOf?.match === 'identity' && e.duplicateInFile === null;
 type ImportResult = { added: number; updated: number; skipped: number; removed: number };
+
+/** Result of a stream check of a channel offered by the import (not stored on the server). */
+interface StreamCheck {
+  status: StreamStatus;
+  httpCode: number | null;
+  responseTimeMs: number | null;
+  contentType: string | null;
+  error: string | null;
+}
+const FAILED: StreamStatus[] = ['offline', 'timeout', 'error'];
+const CHECK_CONCURRENCY = 4;
+/** What the server needs to open a stream of the source: URL and the headers the source gives for it. */
+const streamOf = (e: ImportPreviewEntry) => ({ url: e.url, userAgent: e.userAgent, referrer: e.referrer, urlSuffix: e.urlSuffix });
+const checkTip = (c: StreamCheck) =>
+  [c.httpCode ? `HTTP ${c.httpCode}` : null, c.responseTimeMs !== null ? `${c.responseTimeMs} ms` : null, c.contentType, c.error].filter(Boolean).join(' · ') || null;
 
 /** One of the source's own categories. */
 interface CategoryRow {
@@ -85,6 +103,13 @@ export function ImportWizard({
   const [parseError, setParseError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<ImportResult | null>(null);
+  const [checks, setChecks] = useState<Record<number, StreamCheck>>({});
+  const [bulk, setBulk] = useState<{ done: number; total: number } | null>(null);
+  const bulkCancel = useRef(false);
+  /** Temporary player uids of source channels, per row. */
+  const previewUids = useRef(new Map<number, string>());
+  const [opening, setOpening] = useState<number | null>(null);
+  const player = usePlayer();
 
   useEffect(() => {
     if (!open) return;
@@ -198,7 +223,62 @@ export function ImportWizard({
         .then((r) => r.data as ImportResult),
   );
 
+  /** Checks one source stream on the server (with the source's User-Agent / Referer). */
+  const checkStream = async (e: ImportPreviewEntry) => {
+    setChecks((c) => ({ ...c, [e.index]: { status: 'checking', httpCode: null, responseTimeMs: null, contentType: null, error: null } }));
+    let r: StreamCheck;
+    try {
+      r = (await api.post<StreamCheck>('/monitoring/check-stream', streamOf(e))).data;
+    } catch (err) {
+      r = { status: 'error', httpCode: null, responseTimeMs: null, contentType: null, error: errorMessage(err) };
+    }
+    setChecks((c) => ({ ...c, [e.index]: r }));
+    return r;
+  };
+
+  const checkMany = async (list: ImportPreviewEntry[]) => {
+    bulkCancel.current = false;
+    setBulk({ done: 0, total: list.length });
+    const queue = [...list];
+    const worker = async () => {
+      for (let e = queue.shift(); e && !bulkCancel.current; e = queue.shift()) {
+        await checkStream(e);
+        setBulk((b) => (b ? { ...b, done: b.done + 1 } : b));
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(CHECK_CONCURRENCY, list.length) }, worker));
+    setBulk(null);
+  };
+
+  /** Watch / listen to a source channel before importing it. */
+  const playEntry = async (e: ImportPreviewEntry) => {
+    let uid = previewUids.current.get(e.index);
+    if (!uid) {
+      setOpening(e.index);
+      try {
+        uid = (await api.post<{ uid: string }>('/play/preview', { ...streamOf(e), name: e.name, type: e.type })).data.uid;
+        previewUids.current.set(e.index, uid);
+      } catch (err) {
+        setChecks((c) => ({ ...c, [e.index]: { status: 'error', httpCode: null, responseTimeMs: null, contentType: null, error: errorMessage(err) } }));
+        return;
+      } finally {
+        setOpening(null);
+      }
+    }
+    player.play({ uid, name: e.name, type: e.type, url: e.url, logo: e.logo, playlistName: preview?.playlist.name, group: e.group });
+  };
+
+  /** Stops checks and the playback of source channels: they belong to this import only. */
+  const clearStreams = () => {
+    bulkCancel.current = true;
+    setBulk(null);
+    setChecks({});
+    previewUids.current.clear();
+    if (player.current?.uid.startsWith('preview-')) player.stop();
+  };
+
   const reset = () => {
+    clearStreams();
     setStep(0);
     setFile(null);
     setFetching(false);
@@ -229,6 +309,7 @@ export function ImportWizard({
     setParseError(null);
     try {
       const { data } = await api.post<ImportPreview>('/playlists/import/preview', { playlistId, content: f.content, filename: f.name });
+      clearStreams();
       setPreview(data);
       // Pre-select what was picked last time from this link; otherwise every category.
       const keys = [...new Set(data.entries.map((e) => e.sourceGroup))];
@@ -324,10 +405,52 @@ export function ImportWizard({
         </Space>
       ),
     },
+    {
+      title: 'Stream',
+      width: 160,
+      render: (_: unknown, e: ImportPreviewEntry) => {
+        const c = checks[e.index];
+        const playable = canPlayInBrowser(e.url);
+        const active = !!player.current && player.current.uid === previewUids.current.get(e.index);
+        const stopRadio = active && e.type === 'RADIO';
+        return (
+          <Space size={2} onClick={(ev) => ev.stopPropagation()}>
+            <Tooltip title={!playable ? `${e.url.split(':')[0].toUpperCase()} streams cannot be played in a browser` : stopRadio ? 'Stop' : playLabel(e)}>
+              <Button
+                type="text"
+                size="small"
+                disabled={!playable}
+                loading={opening === e.index}
+                className={active ? 'play-active' : undefined}
+                icon={stopRadio ? <Square size={13} /> : <PlayIcon e={e} />}
+                onClick={() => (stopRadio ? player.stop() : void playEntry(e))}
+                aria-label={stopRadio ? 'Stop' : playLabel(e)}
+              />
+            </Tooltip>
+            <Tooltip title="Check stream">
+              <Button
+                type="text"
+                size="small"
+                icon={<Activity size={14} />}
+                disabled={c?.status === 'checking' || !!bulk}
+                onClick={() => void checkStream(e)}
+                aria-label="Check stream"
+              />
+            </Tooltip>
+            {c && <StatusTag status={c.status} tip={checkTip(c)} />}
+          </Space>
+        );
+      },
+    },
   ];
 
+  const selectedSet = new Set(selected);
+  const selectedFailed = shownEntries.filter((e) => selectedSet.has(e.index) && checks[e.index] && FAILED.includes(checks[e.index].status));
+  const checkedCount = shownEntries.filter((e) => checks[e.index] && checks[e.index].status !== 'checking').length;
+  const onlineCount = shownEntries.filter((e) => checks[e.index]?.status === 'online').length;
+
   return (
-    <Modal open={open} onCancel={close} title="Import M3U / M3U8" width={980} footer={null} destroyOnHidden>
+    <Modal open={open} onCancel={close} title="Import M3U / M3U8" width={1120} footer={null} destroyOnHidden>
       <Steps size="small" current={step} style={{ marginBottom: 20 }} items={[{ title: 'Select source' }, { title: 'Categories' }, { title: 'Review entries' }, { title: 'Confirm' }, { title: 'Done' }]} />
 
       {step === 0 && (
@@ -488,6 +611,37 @@ export function ImportWizard({
             <Tag color="warning">{shownEntries.filter((e) => (e.duplicateOf || e.duplicateInFile !== null) && !isUrlUpdate(e)).length} duplicates</Tag>
             <Tag color={preview.summary.errors ? 'error' : 'default'}>{preview.summary.errors} parse errors</Tag>
             {!preview.hasHeader && <Tag color="warning">no #EXTM3U header</Tag>}
+          </Space>
+          <Space wrap style={{ marginBottom: 12, justifyContent: 'space-between', width: '100%' }}>
+            <Space wrap>
+              {bulk ? (
+                <>
+                  <Button size="small" loading icon={<Activity size={14} />}>Checking {bulk.done} of {bulk.total}…</Button>
+                  <Button size="small" onClick={() => { bulkCancel.current = true; }}>Stop</Button>
+                </>
+              ) : (
+                <Tooltip title="Checks the selected streams from the admin server, with the User-Agent / Referer the source gives, so non-working channels are not imported">
+                  <Button
+                    size="small"
+                    icon={<Activity size={14} />}
+                    disabled={!selected.length}
+                    onClick={() => void checkMany(shownEntries.filter((e) => selectedSet.has(e.index)))}
+                  >
+                    Check selected streams ({selected.length})
+                  </Button>
+                </Tooltip>
+              )}
+              {selectedFailed.length > 0 && !bulk && (
+                <Button size="small" danger onClick={() => setSelected(selected.filter((i) => !selectedFailed.some((e) => e.index === i)))}>
+                  Unselect {selectedFailed.length} not working
+                </Button>
+              )}
+            </Space>
+            {checkedCount > 0 && (
+              <span className="muted small">
+                Checked {checkedCount}: {onlineCount} working, {shownEntries.filter((e) => checks[e.index] && FAILED.includes(checks[e.index].status)).length} not working
+              </span>
+            )}
           </Space>
           {preview.parseErrors.length > 0 && (
             <Alert

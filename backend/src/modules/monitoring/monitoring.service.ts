@@ -168,8 +168,20 @@ export class MonitoringService {
 
   /** Checks one stream (bounded by the timeout and retries); used by jobs and single checks. */
   async checkOne(e: Pick<EntryView, 'url' | 'userAgent' | 'referrer'>): Promise<StoredResult> {
+    return this.checkStream(e, true) as Promise<StoredResult>;
+  }
+
+  /**
+   * Checks a stream that is not in the catalog (e.g. a channel offered by an import) the same way,
+   * through the shared worker pool, but without storing the result.
+   */
+  async probe(e: Pick<EntryView, 'url' | 'userAgent' | 'referrer'>): Promise<CheckResult> {
+    return this.checkStream(e, false);
+  }
+
+  private async checkStream(e: Pick<EntryView, 'url' | 'userAgent' | 'referrer'>, store: boolean): Promise<CheckResult | StoredResult> {
     const m = this.settings.get().monitoring;
-    this.inFlight.add(e.url);
+    if (store) this.inFlight.add(e.url);
     await this.acquire();
     try {
       let result: CheckResult | null = null;
@@ -187,6 +199,7 @@ export class MonitoringService {
           await new Promise((r) => setTimeout(r, SERVER_ERROR_RETRY_MS));
         }
       }
+      if (!store) return result!;
       const prev = this.results.get()[e.url];
       const now = new Date().toISOString();
       const stored: StoredResult = {
@@ -202,7 +215,7 @@ export class MonitoringService {
       return stored;
     } finally {
       this.release();
-      this.inFlight.delete(e.url);
+      if (store) this.inFlight.delete(e.url);
     }
   }
 

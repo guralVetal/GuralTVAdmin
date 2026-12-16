@@ -320,6 +320,10 @@ export interface ImportPreviewEntry {
   tvgId: string | null;
   type: ContentType;
   disabled: boolean;
+  /** User-Agent / Referer / Kodi `|…` suffix the source gives for the stream. */
+  userAgent: string | null;
+  referrer: string | null;
+  urlSuffix: string | null;
   valid: boolean;
   issues: string[];
   duplicateInFile: number | null;

@@ -5,7 +5,7 @@ import { badRequest } from '../../lib/errors.js';
 import { CATALOG_STREAM_SCHEMES, entryGroup, entryLogo, parseM3u, urlScheme } from '../../lib/m3u.js';
 import type { Ctx } from '../../context.js';
 import { h, parse, user } from '../../middleware/http.js';
-import { applyFields, playlistType, type CatalogEntry } from '../catalog/model.js';
+import { applyFields, playlistType, vlcOpt, type CatalogEntry } from '../catalog/model.js';
 import type { PlaylistSource } from '../catalog/shared.js';
 import { withMonitoring } from '../channels/channels.routes.js';
 import { FetchError, fetchText } from '../monitoring/checker.js';
@@ -209,6 +209,10 @@ export function playlistRoutes(ctx: Ctx, fetcher: typeof fetchText = fetchText) 
         type,
         disabled: e.disabled,
         attributes: e.attributes,
+        // What the source gives to open the stream: needed to preview or check it before import.
+        userAgent: vlcOpt(e, 'http-user-agent'),
+        referrer: vlcOpt(e, 'http-referrer') ?? vlcOpt(e, 'http-referer'),
+        urlSuffix: e.urlSuffix ?? null,
         valid: !issues.some((i) => i.startsWith('URL')),
         issues,
         duplicateInFile: dupInFile,

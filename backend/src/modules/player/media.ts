@@ -1,4 +1,13 @@
 /** Helpers for the in-browser player: format detection and HLS playlist rewriting. */
+import { z } from 'zod';
+
+/** A stream outside the catalog (a channel offered by an import): its URL and the headers the source gives for it. */
+export const streamProbe = z.object({
+  url: z.string().trim().min(1).max(4000),
+  userAgent: z.string().max(1000).nullish(),
+  referrer: z.string().max(2000).nullish(),
+  urlSuffix: z.string().max(2000).nullish(),
+});
 
 export type MediaKind = 'hls' | 'audio' | 'video' | 'ts' | 'dash' | 'unknown';
 

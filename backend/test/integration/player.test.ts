@@ -205,6 +205,38 @@ describe('in-browser player', () => {
     srv.close();
   });
 
+  it('previews a stream that is not in the catalog yet, with the headers the source gives', async () => {
+    const { api, app } = await withChannel();
+    const body = { url: `${base}/live/index.m3u8`, name: 'Import TV', type: 'TV', urlSuffix: 'User-Agent=SuffixUA%2F2&Referer=https%3A%2F%2Fsfx.example%2F' };
+    const { uid } = (await api.post('/api/play/preview', body).expect(200)).body as { uid: string };
+    expect(uid).toMatch(/^preview-/);
+    // the same stream keeps its uid
+    expect((await api.post('/api/play/preview', body).expect(200)).body.uid).toBe(uid);
+    expect((await api.get(`/api/play/${uid}/info`).expect(200)).body).toMatchObject({ name: 'Import TV', kind: 'hls', playable: true, customHeaders: true });
+    seen.length = 0;
+    const master = await api.get(`/api/play/${uid}/stream`).buffer(true).parse(text).expect(200);
+    expect((master.body as string).split('\n').some((l) => l.startsWith(`/api/play/${uid}/r?`))).toBe(true);
+    expect(seen[0]['user-agent']).toBe('SuffixUA/2');
+    expect(seen[0].referer).toBe('https://sfx.example/');
+    // unknown or forged preview ids reach nothing; the route needs a session
+    await api.get('/api/play/preview-0000/info').expect(404);
+    await request(app).post('/api/play/preview').send(body).expect(401);
+    await api.post('/api/play/preview', { url: `${base}/radio`, type: 'BOTH' }).expect(400);
+  });
+
+  it('checks a stream that is not in the catalog without storing the result', async () => {
+    const { api } = await withChannel();
+    seen.length = 0;
+    const ok = await api.post('/api/monitoring/check-stream', { url: `${base}/radio`, userAgent: 'CheckUA/3' }).expect(200);
+    expect(ok.body.status).toBe('online');
+    expect(seen.some((h) => h['user-agent'] === 'CheckUA/3')).toBe(true);
+    const bad = await api.post('/api/monitoring/check-stream', { url: `${base}/missing` }).expect(200);
+    expect(bad.body.status).toBe('offline');
+    expect(bad.body.httpCode).toBe(404);
+    const results = await api.get('/api/monitoring/results?pageSize=500').expect(200);
+    expect(JSON.stringify(results.body)).not.toContain(`${base}/missing`);
+  });
+
   it('can be disabled and requires a session', async () => {
     const { api, uid, app } = await withChannel({ MONITOR_ALLOW_PRIVATE_NETWORKS: 'true', PLAYER_PROXY: 'false' });
     expect((await api.get(`/api/play/${uid}/info`).expect(200)).body.proxyEnabled).toBe(false);

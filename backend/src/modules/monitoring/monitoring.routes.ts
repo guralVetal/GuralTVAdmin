@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type { Ctx } from '../../context.js';
 import { h, paginate, paginationSchema, parse, user } from '../../middleware/http.js';
 import { withMonitoring } from '../channels/channels.routes.js';
+import { streamProbe, upstreamHeaders } from '../player/media.js';
 
 export function monitoringRoutes(ctx: Ctx) {
   const r = Router();
@@ -16,6 +17,17 @@ export function monitoringRoutes(ctx: Ctx) {
     const e = ctx.catalog.getEntry(String(req.params.id));
     const result = await ctx.monitoring.checkOne(e);
     res.json({ uid: e.uid, ...result });
+  }));
+
+  /**
+   * Checks a stream that is not in the catalog yet (a channel offered by an import), with the
+   * User-Agent / Referer the source gives for it. The result is returned, not stored.
+   */
+  r.post('/check-stream', h(async (req, res) => {
+    const b = parse(streamProbe, req.body);
+    const headers = upstreamHeaders({ userAgent: b.userAgent ?? null, referrer: b.referrer ?? null, urlSuffix: b.urlSuffix ?? null });
+    const result = await ctx.monitoring.probe({ url: b.url, userAgent: headers['User-Agent'] ?? null, referrer: headers.Referer ?? null });
+    res.json(result);
   }));
 
   r.post('/check-selected', (req, res) => {

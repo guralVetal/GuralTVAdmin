@@ -8,8 +8,9 @@ import { BlockedUrlError } from '../../lib/ssrf.js';
 import { urlScheme } from '../../lib/m3u.js';
 import { bodySnippet, isRateLimited } from '../monitoring/checker.js';
 import type { Ctx } from '../../context.js';
-import { h } from '../../middleware/http.js';
-import { detectKind, looksLikeM3u, rewriteHls, safeContentType, upstreamHeaders, type MediaKind } from './media.js';
+import { z } from 'zod';
+import { h, parse } from '../../middleware/http.js';
+import { detectKind, looksLikeM3u, rewriteHls, safeContentType, streamProbe, upstreamHeaders, type MediaKind } from './media.js';
 
 const UA = 'Mozilla/5.0 (Linux; Android 14) GuralTV-Admin-Player/1.0';
 const CONNECT_TIMEOUT_MS = 15_000;
@@ -18,6 +19,21 @@ const IDLE_TIMEOUT_MS = 30_000;
 const MAX_STREAM_MS = 60 * 60_000;
 const MAX_PLAYLIST_BYTES = 4 * 1024 * 1024;
 const PROBE_BYTES = 16 * 1024;
+/** How long a registered preview stream (a channel offered by an import) stays playable. */
+const PREVIEW_TTL_MS = 3 * 60 * 60_000;
+const MAX_PREVIEWS = 2000;
+const PREVIEW_PREFIX = 'preview-';
+
+interface PreviewStream {
+  uid: string;
+  name: string;
+  type: 'TV' | 'RADIO';
+  url: string;
+  userAgent: string | null;
+  referrer: string | null;
+  urlSuffix: string | null;
+  expires: number;
+}
 
 const upstreamError = (message: string, status = 502) => new AppError(status, 'UPSTREAM_ERROR', message);
 
@@ -122,9 +138,11 @@ function firstChunk(res: IncomingMessage, idleMs: number): Promise<Buffer | null
  *  GET /api/play/:uid/info    probes the stream from the server (format, reachability)
  *  GET /api/play/:uid/stream  proxies the entry's stream (fallback when direct playback fails)
  *  GET /api/play/:uid/r       proxies a URL referenced by a proxied HLS playlist
+ *  POST /api/play/preview     registers a stream that is not in the catalog yet (a channel offered
+ *                             by an import) and returns a temporary uid to play it with
  *
- * Only URLs of catalog entries, or URLs signed by this server while rewriting a playlist of that
- * entry, are fetched: the proxy cannot be used to reach arbitrary addresses. Upstream requests
+ * Only URLs of catalog entries or registered previews, or URLs signed by this server while
+ * rewriting a playlist of that entry, are fetched: the proxy cannot be used to reach arbitrary addresses. Upstream requests
  * follow the SSRF rules of the stream checker and carry the entry's User-Agent / Referer.
  */
 export function playerRoutes(ctx: Ctx) {
@@ -135,10 +153,36 @@ export function playerRoutes(ctx: Ctx) {
   const sign = (uid: string, url: string) => createHmac('sha256', key).update(`${uid}\n${url}`).digest('base64url').slice(0, 32);
   const proxied = (uid: string, url: string) => `/api/play/${encodeURIComponent(uid)}/r?u=${Buffer.from(url).toString('base64url')}&s=${sign(uid, url)}`;
 
+  const previews = new Map<string, PreviewStream>();
+  const previewFor = (uid: string) => {
+    const p = previews.get(uid);
+    if (p && p.expires > Date.now()) return p;
+    if (p) previews.delete(uid);
+    throw notFound('This preview has expired: open the stream again');
+  };
+
   function entryFor(uid: string) {
-    const e = ctx.catalog.getEntry(uid);
+    const e = uid.startsWith(PREVIEW_PREFIX) ? previewFor(uid) : ctx.catalog.getEntry(uid);
     return { entry: e, headers: { 'User-Agent': UA, ...upstreamHeaders(e) } };
   }
+
+  r.post('/preview', (req, res) => {
+    const b = parse(streamProbe.extend({ name: z.string().trim().max(500).default(''), type: z.enum(['TV', 'RADIO']) }), req.body);
+    const stream = { url: b.url, userAgent: b.userAgent ?? null, referrer: b.referrer ?? null, urlSuffix: b.urlSuffix ?? null };
+    const now = Date.now();
+    for (const [k, p] of previews) if (p.expires <= now) previews.delete(k);
+    // The same stream keeps its uid while it is registered.
+    const same = [...previews.values()].find((p) => p.url === stream.url && p.userAgent === stream.userAgent && p.referrer === stream.referrer && p.urlSuffix === stream.urlSuffix);
+    if (same) {
+      Object.assign(same, { name: b.name, type: b.type, expires: now + PREVIEW_TTL_MS });
+      res.json({ uid: same.uid });
+      return;
+    }
+    while (previews.size >= MAX_PREVIEWS) previews.delete(previews.keys().next().value!);
+    const uid = `${PREVIEW_PREFIX}${randomBytes(12).toString('hex')}`;
+    previews.set(uid, { uid, name: b.name, type: b.type, ...stream, expires: now + PREVIEW_TTL_MS });
+    res.json({ uid });
+  });
 
   r.use(h(async (_req, _res, next) => {
     await ctx.catalog.ensureLoaded();
