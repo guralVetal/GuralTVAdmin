@@ -1,6 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { Alert, Button, Card, Col, Input, Progress, Row, Select, Space, Table, Tag, Tooltip, Typography } from 'antd';
-import { Activity, ExternalLink, RotateCcw, Settings2, Square } from 'lucide-react';
+import { Alert, Button, Card, Input, Progress, Select, Space, Table, Tag, Tooltip, Typography } from 'antd';
+import { Activity, AlertTriangle, CheckCircle2, CircleHelp, Clock, ExternalLink, RotateCcw, Settings2, Square, XCircle } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { PageHeader } from '../../components/PageHeader';
@@ -11,6 +11,8 @@ import { api } from '../../services/api';
 import { PlayButton } from '../../player/PlayButton';
 import type { Entry } from '../../types';
 import { fmtAgo, fmtDate, truncate } from '../../utils/format';
+
+const STAT_ICONS = { online: CheckCircle2, offline: XCircle, timeout: Clock, error: AlertTriangle, unknown: CircleHelp } as const;
 
 export function MonitoringPage() {
   const nav = useNavigate();
@@ -69,19 +71,21 @@ export function MonitoringPage() {
         }
       />
 
-      <Row gutter={[12, 12]} style={{ marginBottom: 16 }}>
-        {(['online', 'offline', 'timeout', 'error', 'unknown'] as const).map((k) => (
-          <Col xs={12} sm={8} lg={4} key={k} flex="1">
+      <div className="stat-grid">
+        {(['online', 'offline', 'timeout', 'error', 'unknown'] as const).map((k) => {
+          const Icon = STAT_ICONS[k];
+          return (
             <StatCard
+              key={k}
               label={k === 'unknown' ? 'Not checked' : k[0].toUpperCase() + k.slice(1)}
               value={s?.[k] ?? '—'}
-              icon={<StatusTag status={k} />}
+              icon={<Icon size={22} />}
               accent={k === 'online' ? 'green' : k === 'offline' ? 'red' : k === 'unknown' ? 'slate' : 'amber'}
               onClick={() => setFilter('status', status === k ? undefined : k)}
             />
-          </Col>
-        ))}
-      </Row>
+          );
+        })}
+      </div>
 
       {running && job && (
         <Alert

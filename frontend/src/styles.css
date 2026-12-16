@@ -97,7 +97,7 @@ body { background: var(--bg); -webkit-font-smoothing: antialiased; }
 .accent-red .stat-icon { background: rgba(239, 68, 68, 0.14); color: var(--red); }
 .accent-amber .stat-icon { background: rgba(245, 158, 11, 0.14); color: var(--amber); }
 .accent-slate .stat-icon { background: rgba(148, 163, 184, 0.14); color: #94a3b8; }
-.accent-green .stat-icon .ant-tag, .accent-red .stat-icon .ant-tag, .accent-amber .stat-icon .ant-tag, .accent-slate .stat-icon .ant-tag { margin: 0; }
+.stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-bottom: 16px; }
 
 .segbar { display: flex; height: 14px; border-radius: 7px; overflow: hidden; background: rgba(148, 163, 184, 0.15); margin: 6px 0 12px; }
 .segbar > div { height: 100%; }
