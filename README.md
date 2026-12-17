@@ -170,6 +170,31 @@ Backend logs are structured JSON with secrets redacted.
 `127.0.0.1:8080`. Session cookies are `Secure` in production, so plain HTTP only works on `localhost`, or if you
 set `COOKIE_SECURE=false` on a trusted network.
 
+### Security checklist for an internet-facing server
+
+The admin can publish to your catalog repository and relay video through your server, so treat it as a
+privileged service:
+
+- **Keep the port private.** Leave `HTTP_BIND=127.0.0.1` and expose the admin only through the TLS reverse proxy.
+  Never publish port 8080 (or the backend's 4000) directly to the internet.
+- **Use HTTPS and keep `COOKIE_SECURE=true`.** Without TLS the session cookie and the password travel in clear text.
+- **Use a long, unique admin password** (a passphrase of 4+ random words or 16+ characters). Login is rate-limited,
+  but that does not replace a strong password.
+- **Limit the GitHub token.** Use a fine-grained PAT scoped to the catalog repository only, with *Contents: Read and
+  write* and nothing else, and set an expiry date. Revoke it at once if the server may be compromised.
+- **Protect `secrets/`.** Keep it `chmod 700`, the files in it `chmod 600`, and never commit them or copy them into
+  backups that others can read.
+- **Mind the stream relay.** With `PLAYER_PROXY=true` the server downloads streams while someone watches
+  (HD TV ~3–6 Mbit/s each). Lower `PLAYER_PROXY_MAX_STREAMS` on a small VPS or a metered plan, or set
+  `PLAYER_PROXY=false`. The relay works only for a logged-in admin and only for catalog entries.
+- **Keep `MONITOR_ALLOW_PRIVATE_NETWORKS=false`.** Turning it on lets stream checks reach your server's internal
+  network.
+- **Optionally restrict access further**: allow only your IP addresses in the reverse proxy or firewall, or put
+  the admin behind a VPN such as WireGuard or Tailscale.
+- **Keep it up to date** (see below): rebuild regularly to get security fixes for Node.js, nginx and dependencies.
+- **Publish only streams you are allowed to distribute.** You are responsible for the content of your catalog;
+  copyright holders can send takedown notices to your Git host and to your server's hosting provider.
+
 ### Updating
 
 ```bash
@@ -306,3 +331,7 @@ Like monitoring, a preview shows whether the stream works from your browser or f
 8. Open the preview and check the added, removed and modified entries, the versions, the SHA-256 values and the file diffs.
 9. Publish. Then check the commit on GitHub, check `manifest.json` (playlist and catalog versions and `sha256`), and run `python3 tools/update_manifest.py --check` in the catalog repository.
 10. On a device, tap **Update Playlists** in GuralTV and check that the change appears.
+
+## License
+
+[MIT](LICENSE) © 2026 guralVetal
