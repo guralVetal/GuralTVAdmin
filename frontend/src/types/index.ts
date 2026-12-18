@@ -38,6 +38,10 @@ export interface Entry {
   referrer: string | null;
   extraAttributes: Record<string, string>;
   disabled: boolean;
+  /** Disabled by the stream-check bot (attribute guraltv-auto-off), not by hand; the bot re-enables it when it works. */
+  autoDisabled: boolean;
+  /** Date the bot disabled it, if known. */
+  autoDisabledAt: string | null;
   stableKey: string;
   change: 'unchanged' | 'added' | 'modified';
   monitoring: MonitoringInfo;
@@ -73,6 +77,8 @@ export interface Category {
   order: number;
   count: number;
   enabledCount: number;
+  /** Entries the stream-check bot disabled. */
+  autoDisabledCount: number;
   playlists: string[];
 }
 

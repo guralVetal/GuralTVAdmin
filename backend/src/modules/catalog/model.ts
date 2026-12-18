@@ -38,6 +38,13 @@ export interface CatalogState {
   shared?: SharedData;
 }
 
+/**
+ * Set by the stream-check bot (english_telegram_bot, stream_checker.py) on an entry it disabled because the stream
+ * did not work; the value is the date. The bot re-enables such entries when the stream works again and never
+ * touches entries disabled without it (by hand). It stays an extra attribute, so it can be edited in the form.
+ */
+export const AUTO_OFF_ATTR = 'guraltv-auto-off';
+
 export const KNOWN_ATTRIBUTES = [
   'tvg-id',
   'tvg-name',
@@ -69,6 +76,10 @@ export interface EntryView {
   referrer: string | null;
   extraAttributes: Record<string, string>;
   disabled: boolean;
+  /** Disabled by the stream-check bot (see AUTO_OFF_ATTR), not by hand. */
+  autoDisabled: boolean;
+  /** Date the bot disabled it (the attribute value); null when not disabled by the bot or without a date. */
+  autoDisabledAt: string | null;
   stableKey: string;
   change: 'unchanged' | 'added' | 'modified';
 }
@@ -90,6 +101,10 @@ export function entryFingerprint(e: M3uEntry): string {
   const { raw: _r, ...rest } = e as CatalogEntry;
   const { uid: _u, ...content } = rest as CatalogEntry;
   return JSON.stringify(content);
+}
+
+export function isAutoDisabled(e: M3uEntry): boolean {
+  return e.disabled && AUTO_OFF_ATTR in e.attributes;
 }
 
 export function toView(
@@ -130,6 +145,8 @@ export function toView(
     referrer: vlcOpt(e, 'http-referrer') ?? vlcOpt(e, 'http-referer'),
     extraAttributes: extra,
     disabled: e.disabled,
+    autoDisabled: isAutoDisabled(e),
+    autoDisabledAt: isAutoDisabled(e) ? e.attributes[AUTO_OFF_ATTR]?.trim() || null : null,
     stableKey: stableKey(e, type),
     change,
   };

@@ -93,7 +93,7 @@ export function useMonitoringJob() {
 export function useMonitoringResults(params: Record<string, unknown>, running: boolean) {
   return useQuery({
     queryKey: ['monitoring', 'results', params],
-    queryFn: async () => (await api.get<Paged<Entry> & { stats: StreamStats; job: Job | null }>('/monitoring/results', { params })).data,
+    queryFn: async () => (await api.get<Paged<Entry> & { stats: StreamStats; autoDisabled: number; job: Job | null }>('/monitoring/results', { params })).data,
     placeholderData: keepPreviousData,
     refetchInterval: running ? 2000 : false,
   });

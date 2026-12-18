@@ -158,3 +158,5 @@ body { background: var(--bg); -webkit-font-smoothing: antialiased; }
 .ellipsis { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .play-active { color: #8b5cf6 !important; }
 @media (max-width: 640px) { .radio-bar-volume { display: none; } }
+.tag-link { cursor: pointer; }
+.tag-link:hover { filter: brightness(1.15); }

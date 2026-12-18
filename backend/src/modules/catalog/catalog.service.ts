@@ -18,6 +18,7 @@ import type { AuditLog } from '../history/audit.js';
 import {
   applyFields,
   assignUids,
+  AUTO_OFF_ATTR,
   entryFingerprint,
   orderedAttributes,
   playlistType,
@@ -79,6 +80,8 @@ export interface EntryFilter {
   group?: string;
   search?: string;
   disabled?: boolean;
+  /** Only disabled entries: 'bot' — disabled by the stream-check bot, 'manual' — by hand. */
+  disabledBy?: 'bot' | 'manual';
 }
 
 export interface RebaseReport {
@@ -464,6 +467,7 @@ export class CatalogService {
         if (filter.type && v.type !== filter.type) return;
         if (filter.group !== undefined && (v.group ?? '') !== filter.group) return;
         if (filter.disabled !== undefined && v.disabled !== filter.disabled) return;
+        if (filter.disabledBy && (!v.disabled || v.autoDisabled !== (filter.disabledBy === 'bot'))) return;
         if (q && ![v.name, v.tvgId, v.tvgName, v.url, v.group].some((x) => x?.toLowerCase().includes(q))) return;
         out.push(v);
       });
@@ -625,11 +629,18 @@ export class CatalogService {
     });
   }
 
+  /**
+   * A state set by hand always drops the stream-check bot's mark (AUTO_OFF_ATTR): an entry enabled by hand loses a
+   * stale mark, and disabling an entry the bot disabled makes it a manual one that the bot never re-enables.
+   */
   setDisabled(user: string, uid: string, disabled: boolean): EntryView {
     const { p, index, entry } = this.locate(uid);
-    if (entry.disabled === disabled) return toView(entry, index, p, null);
+    const autoMarked = AUTO_OFF_ATTR in entry.attributes;
+    if (entry.disabled === disabled && !autoMarked) return toView(entry, index, p, null);
     const kind = classify(entry, playlistType(p));
-    const next = { ...(touch(entry) as CatalogEntry), disabled };
+    const attributes = { ...entry.attributes };
+    delete attributes[AUTO_OFF_ATTR];
+    const next = { ...(touch(entry) as CatalogEntry), disabled, attributes };
     this.mutate((s) => {
       s.docs[p.id].entries[index] = next;
     });
@@ -640,7 +651,7 @@ export class CatalogService {
       targetId: uid,
       targetName: entry.name,
       playlistId: p.id,
-      before: { disabled: entry.disabled },
+      before: autoMarked ? { disabled: entry.disabled, disabledByBot: entry.disabled } : { disabled: entry.disabled },
       after: { disabled },
     });
     return toView(next, index, p, null);
@@ -650,7 +661,8 @@ export class CatalogService {
   duplicateEntry(user: string, uid: string): EntryView {
     const { p, index, entry } = this.locate(uid);
     const kind = classify(entry, playlistType(p));
-    const { 'tvg-id': _id, ...attrs } = entry.attributes;
+    // Without the bot's mark: the copy is disabled by hand, the bot must not enable it.
+    const { 'tvg-id': _id, [AUTO_OFF_ATTR]: _auto, ...attrs } = entry.attributes;
     const copy: CatalogEntry = {
       ...(touch(entry) as CatalogEntry),
       uid: 'n' + randomUUID().replace(/-/g, '').slice(0, 15),

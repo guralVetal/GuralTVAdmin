@@ -5,6 +5,7 @@ import { useEntry, useEntryActions } from '../hooks/queries';
 import type { ContentType, Entry } from '../types';
 import { fmtAgo, fmtDate } from '../utils/format';
 import { ChannelLogo } from './ChannelLogo';
+import { EntryStateTag } from './EntryStateTag';
 import { StatusTag } from './StatusTag';
 
 export function EntryDetailsDrawer({ kind, uid, onClose, onEdit }: { kind: ContentType; uid: string | null; onClose: () => void; onEdit: (e: Entry) => void }) {
@@ -28,7 +29,7 @@ export function EntryDetailsDrawer({ kind, uid, onClose, onEdit }: { kind: Conte
           <Descriptions column={1} size="small" bordered styles={{ label: { width: 170 } }}>
             <Descriptions.Item label="State">
               <Space wrap>
-                {data.disabled ? <Tag>Disabled</Tag> : <Tag color="green">Enabled</Tag>}
+                <EntryStateTag entry={data} showEnabled />
                 {data.change !== 'unchanged' && <Tag color={data.change === 'added' ? 'cyan' : 'purple'}>{data.change === 'added' ? 'New (unpublished)' : 'Modified (unpublished)'}</Tag>}
                 <Tag>{data.type}</Tag>
               </Space>

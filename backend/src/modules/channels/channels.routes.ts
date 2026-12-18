@@ -66,9 +66,16 @@ const listSchema = paginationSchema.extend({
   playlistId: z.string().optional(),
   category: z.string().optional(),
   status: z.enum(['online', 'offline', 'timeout', 'error', 'unknown', 'checking']).optional(),
-  disabled: z.enum(['true', 'false']).optional(),
+  /** 'bot' / 'manual' — only disabled entries, by the stream-check bot or by hand. */
+  disabled: z.enum(['true', 'false', 'bot', 'manual']).optional(),
   change: z.enum(['unchanged', 'added', 'modified']).optional(),
 });
+
+/** The `disabled` list filter as an EntryFilter. */
+export function disabledFilter(v: 'true' | 'false' | 'bot' | 'manual' | undefined): { disabled?: boolean; disabledBy?: 'bot' | 'manual' } {
+  if (v === 'bot' || v === 'manual') return { disabledBy: v };
+  return v === undefined ? {} : { disabled: v === 'true' };
+}
 
 export function withMonitoring(ctx: Ctx, v: EntryView) {
   const r = ctx.monitoring.result(v.url);
@@ -95,7 +102,7 @@ export function entryRoutes(ctx: Ctx, kind: ContentType) {
           playlistId: q.playlistId,
           group: q.category === '__none__' ? '' : q.category,
           search: q.search,
-          disabled: q.disabled === undefined ? undefined : q.disabled === 'true',
+          ...disabledFilter(q.disabled),
         })
         .map((v) => withMonitoring(ctx, v));
       if (q.status) items = items.filter((i) => i.monitoring.status === q.status);

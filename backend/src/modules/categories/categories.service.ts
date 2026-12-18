@@ -14,6 +14,8 @@ const derivedId = (type: ContentType, name: string) => 'g' + createHash('sha256'
 export interface CategoryView extends CategoryRecord {
   count: number;
   enabledCount: number;
+  /** Entries the stream-check bot disabled (stream did not work); it re-enables them when they work again. */
+  autoDisabledCount: number;
   playlists: string[];
 }
 
@@ -59,6 +61,7 @@ export class CategoriesService {
           ...c,
           count: members.length,
           enabledCount: members.filter((e) => !e.disabled).length,
+          autoDisabledCount: members.filter((e) => e.autoDisabled).length,
           playlists: [...new Set(members.map((e) => e.playlistId))],
         };
       });

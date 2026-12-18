@@ -66,16 +66,31 @@ export function monitoringRoutes(ctx: Ctx) {
         playlistId: z.string().optional(),
         search: z.string().optional(),
         includeDisabled: z.enum(['true', 'false']).optional(),
+        /**
+         * Which entries of enabled playlists: 'enabled' (the default, what the checks cover), 'disabled', 'bot'
+         * (disabled by the stream-check bot), 'manual' (disabled by hand) or 'all'.
+         */
+        state: z.enum(['enabled', 'disabled', 'bot', 'manual', 'all']).optional(),
       }),
       req.query,
     );
     const enabledPlaylists = new Set(ctx.catalog.state().manifest.playlists.filter((p) => p.enabled).map((p) => p.id));
-    let items = ctx.catalog
+    const state = q.state ?? (q.includeDisabled === 'true' ? 'all' : 'enabled');
+    const inEnabled = ctx.catalog
       .allEntries({ type: q.type, playlistId: q.playlistId, search: q.search, group: q.category })
-      .filter((e) => q.includeDisabled === 'true' || (!e.disabled && enabledPlaylists.has(e.playlistId)))
+      .filter((e) => q.includeDisabled === 'true' || enabledPlaylists.has(e.playlistId));
+    let items = inEnabled
+      .filter((e) => {
+        if (state === 'enabled') return !e.disabled;
+        if (state === 'disabled') return e.disabled;
+        if (state === 'bot') return e.autoDisabled;
+        if (state === 'manual') return e.disabled && !e.autoDisabled;
+        return true;
+      })
       .map((e) => withMonitoring(ctx, e));
     if (q.status) items = items.filter((i) => i.monitoring.status === q.status);
-    res.json({ ...paginate(items, q.page, q.pageSize), stats: ctx.monitoring.stats(), job: ctx.monitoring.currentJob() });
+    const autoDisabled = inEnabled.filter((e) => e.autoDisabled).length;
+    res.json({ ...paginate(items, q.page, q.pageSize), stats: ctx.monitoring.stats(), autoDisabled, job: ctx.monitoring.currentJob() });
   });
 
   return r;

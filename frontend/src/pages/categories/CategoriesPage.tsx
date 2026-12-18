@@ -1,5 +1,5 @@
 import { App, Button, Card, Form, Input, Modal, Radio as RadioGroup, Select, Space, Table, Tabs, Tag, Tooltip, Typography } from 'antd';
-import { ArrowDown, ArrowUp, Eye, FolderTree, Pencil, Plus, Trash2, UserPlus } from 'lucide-react';
+import { ArrowDown, ArrowUp, Bot, Eye, FolderTree, Pencil, Plus, Power, Trash2, UserPlus } from 'lucide-react';
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { PageHeader } from '../../components/PageHeader';
@@ -180,6 +180,36 @@ function CategoryTable({ kind }: { kind: ContentType }) {
           },
           { title: 'Name', dataIndex: 'name', render: (v) => <Typography.Text strong>{v}</Typography.Text> },
           { title: 'Entries', width: 110, render: (_, c) => <span>{c.count}{c.count !== c.enabledCount && <span className="muted small"> ({c.enabledCount} on)</span>}</span> },
+          {
+            title: 'Disabled',
+            width: 190,
+            render: (_, c) => {
+              const off = c.count - c.enabledCount;
+              if (!off) return <span className="muted">—</span>;
+              const manual = off - c.autoDisabledCount;
+              const list = (state: string) => nav(`/${kind === 'RADIO' ? 'radio' : 'channels'}?category=${encodeURIComponent(c.name)}&disabled=${state}`);
+              return (
+                <Space size={4} wrap>
+                  {c.autoDisabledCount > 0 && (
+                    <Tooltip title="Disabled by the daily stream check of the bot (the stream did not work). It enables them again when they work. Click to list them.">
+                      <Tag color="volcano" bordered={false} className="status-tag tag-link" onClick={() => list('bot')}>
+                        <Bot size={12} />
+                        {c.autoDisabledCount} by bot
+                      </Tag>
+                    </Tooltip>
+                  )}
+                  {manual > 0 && (
+                    <Tooltip title="Disabled by hand: the bot never enables them. Click to list them.">
+                      <Tag bordered={false} className="status-tag tag-link" onClick={() => list('manual')}>
+                        <Power size={12} />
+                        {manual} by hand
+                      </Tag>
+                    </Tooltip>
+                  )}
+                </Space>
+              );
+            },
+          },
           { title: 'Playlists', render: (_, c) => c.playlists.map((p) => <Tag key={p} bordered={false}>{p}</Tag>) },
           {
             title: '',

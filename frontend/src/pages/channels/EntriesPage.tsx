@@ -9,6 +9,7 @@ import {
   ExternalLink,
   FolderInput,
   ListPlus,
+  Lock,
   MoreHorizontal,
   Pencil,
   Plus,
@@ -24,6 +25,7 @@ import { PlayButton, PlayIcon, playLabel } from '../../player/PlayButton';
 import { canPlayInBrowser, usePlayer } from '../../player/PlayerProvider';
 import { ChannelLogo } from '../../components/ChannelLogo';
 import { EntryDetailsDrawer } from '../../components/EntryDetailsDrawer';
+import { EntryStateTag, STATE_OPTIONS } from '../../components/EntryStateTag';
 import { EntryFormModal } from '../../components/EntryFormModal';
 import { PageHeader } from '../../components/PageHeader';
 import { PendingBanner } from '../../components/PendingBanner';
@@ -147,6 +149,9 @@ export function EntriesPage({ kind }: { kind: ContentType }) {
       { key: 'dup', icon: <Copy size={14} />, label: 'Duplicate', onClick: () => actions.duplicate.mutate(e.uid) },
       { key: 'copy', icon: <ListPlus size={14} />, label: 'Add to another playlist', onClick: () => setCopying(e) },
       { key: 'toggle', icon: <Power size={14} />, label: e.disabled ? 'Enable' : 'Disable', onClick: () => actions.setDisabled.mutate({ uid: e.uid, disabled: !e.disabled }) },
+      ...(e.autoDisabled
+        ? [{ key: 'keep', icon: <Lock size={14} />, label: 'Keep disabled (bot won’t enable it)', onClick: () => actions.setDisabled.mutate({ uid: e.uid, disabled: true }) }]
+        : []),
       { type: 'divider' as const },
       { key: 'del', icon: <Trash2 size={14} />, label: 'Delete', danger: true, onClick: () => confirmDelete(e) },
     ],
@@ -179,7 +184,7 @@ export function EntriesPage({ kind }: { kind: ContentType }) {
             </a>
             <div className="sub">
               {e.change !== 'unchanged' && <Badge status={e.change === 'added' ? 'processing' : 'warning'} text={e.change === 'added' ? 'new' : 'edited'} />}
-              {e.disabled && <Tag bordered={false}>disabled</Tag>}
+              <EntryStateTag entry={e} />
               <span className="muted">{e.playlistName}</span>
             </div>
           </div>
@@ -236,7 +241,7 @@ export function EntriesPage({ kind }: { kind: ContentType }) {
           <Select allowClear placeholder="Playlist" style={{ width: 190 }} value={playlistId} onChange={(v) => setFilter('playlist', v)} options={(playlists ?? []).filter((p) => p.type === 'MIXED' || p.type === kind).map((p) => ({ value: p.id, label: p.name }))} />
           <Select allowClear showSearch placeholder={kind === 'RADIO' ? 'Genre' : 'Category'} style={{ width: 190 }} value={category} onChange={(v) => setFilter('category', v)} options={[{ value: '__none__', label: '— Uncategorized —' }, ...(cats?.items ?? []).map((c) => ({ value: c.name, label: `${c.name} (${c.count})` }))]} />
           <Select allowClear placeholder="Status" style={{ width: 130 }} value={status} onChange={(v) => setFilter('status', v)} options={STATUS_OPTIONS} />
-          <Select allowClear placeholder="State" style={{ width: 120 }} value={disabled} onChange={(v) => setFilter('disabled', v)} options={[{ value: 'false', label: 'Enabled' }, { value: 'true', label: 'Disabled' }]} />
+          <Select allowClear placeholder="State" style={{ width: 160 }} value={disabled} onChange={(v) => setFilter('disabled', v)} options={STATE_OPTIONS} />
           {!playlistId && <Typography.Text type="secondary" className="small">Select a playlist to reorder</Typography.Text>}
           {checking && job && (
             <Tag color="processing" icon={<Activity size={12} style={{ marginRight: 4 }} />}>

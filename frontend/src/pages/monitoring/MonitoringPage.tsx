@@ -1,10 +1,11 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { Alert, App, Button, Card, Input, Progress, Select, Space, Table, Tag, Tooltip, Typography } from 'antd';
-import { Activity, AlertTriangle, CheckCircle2, CircleHelp, Clock, ExternalLink, RotateCcw, Settings2, Square, Trash2, XCircle } from 'lucide-react';
+import { Activity, AlertTriangle, Bot, CheckCircle2, CircleHelp, Clock, ExternalLink, RotateCcw, Settings2, Square, Trash2, XCircle } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { PageHeader } from '../../components/PageHeader';
 import { StatCard } from '../../components/StatCard';
+import { EntryStateTag } from '../../components/EntryStateTag';
 import { STATUS_OPTIONS, StatusTag } from '../../components/StatusTag';
 import { entryBase, useAction, useCategories, useInvalidateCatalog, useMonitoringJob, useMonitoringResults, usePlaylists } from '../../hooks/queries';
 import { api, errorMessage } from '../../services/api';
@@ -13,6 +14,15 @@ import type { Entry } from '../../types';
 import { fmtAgo, fmtDate, truncate } from '../../utils/format';
 
 const STAT_ICONS = { online: CheckCircle2, offline: XCircle, timeout: Clock, error: AlertTriangle, unknown: CircleHelp } as const;
+
+/** Which entries the table lists (the `state` parameter of /monitoring/results). */
+const MONITOR_STATE_OPTIONS = [
+  { value: 'all', label: 'All states' },
+  { value: 'enabled', label: 'Enabled' },
+  { value: 'disabled', label: 'Disabled (all)' },
+  { value: 'bot', label: 'Disabled by bot' },
+  { value: 'manual', label: 'Disabled by hand' },
+];
 
 export function MonitoringPage() {
   const nav = useNavigate();
@@ -30,14 +40,16 @@ export function MonitoringPage() {
   const type = sp.get('type') ?? undefined;
   const category = sp.get('category') ?? undefined;
   const playlistId = sp.get('playlist') ?? undefined;
+  // All states by default, so the entries the stream-check bot disabled are visible next to the working ones.
+  const state = sp.get('state') ?? 'all';
   const { data: jobData } = useMonitoringJob();
   const job = jobData?.job;
   const running = job?.status === 'running';
-  const { data, isFetching } = useMonitoringResults({ page, pageSize, status, type, category, playlistId, search: search || undefined }, running);
+  const { data, isFetching } = useMonitoringResults({ page, pageSize, status, type, category, playlistId, state, search: search || undefined }, running);
   const { data: cats } = useCategories(type as 'TV' | 'RADIO' | undefined);
   const { data: playlists } = usePlaylists();
 
-  useEffect(() => setPage(1), [status, type, category, playlistId, search]);
+  useEffect(() => setPage(1), [status, type, category, playlistId, state, search]);
   useEffect(() => {
     if (job && job.status !== 'running') void qc.invalidateQueries({ queryKey: ['monitoring', 'results'] });
   }, [job?.status, qc, job]);
@@ -147,6 +159,14 @@ export function MonitoringPage() {
             />
           );
         })}
+        <StatCard
+          label="Off by bot"
+          value={data?.autoDisabled ?? '—'}
+          icon={<Bot size={22} />}
+          accent="red"
+          hint="Disabled by the daily stream check; re-enabled when they work"
+          onClick={() => setFilter('state', state === 'bot' ? undefined : 'bot')}
+        />
       </div>
 
       {running && job && (
@@ -169,6 +189,7 @@ export function MonitoringPage() {
           <Input.Search allowClear placeholder="Search" style={{ width: 220 }} onSearch={setSearch} />
           <Select allowClear placeholder="Type" style={{ width: 110 }} value={type} onChange={(v) => setFilter('type', v)} options={[{ value: 'TV', label: 'TV' }, { value: 'RADIO', label: 'Radio' }]} />
           <Select allowClear placeholder="Status" style={{ width: 130 }} value={status} onChange={(v) => setFilter('status', v)} options={STATUS_OPTIONS} />
+          <Select style={{ width: 160 }} value={state} onChange={(v) => setFilter('state', v === 'all' ? undefined : v)} options={MONITOR_STATE_OPTIONS} />
           <Select allowClear showSearch placeholder="Category" style={{ width: 180 }} value={category} onChange={(v) => setFilter('category', v)} options={(cats?.items ?? []).map((c) => ({ value: c.name, label: `${c.name}${type ? '' : ` (${c.type})`}` }))} />
           <Select allowClear placeholder="Playlist" style={{ width: 170 }} value={playlistId} onChange={(v) => setFilter('playlist', v)} options={(playlists ?? []).map((p) => ({ value: p.id, label: p.name }))} />
         </div>
@@ -185,11 +206,12 @@ export function MonitoringPage() {
           size="small"
           loading={isFetching && !data}
           dataSource={data?.items}
-          scroll={{ x: 1100 }}
+          scroll={{ x: 1250 }}
           rowSelection={{ selectedRowKeys: selected, onChange: onSelectionChange, preserveSelectedRowKeys: true }}
           pagination={{ current: page, pageSize, total: data?.total, showSizeChanger: true, onChange: (p, sz) => { setPage(p); setPageSize(sz); }, showTotal: (t) => `${t} streams` }}
           columns={[
-            { title: 'Channel', render: (_, e) => <a onClick={() => nav(`/${e.type === 'RADIO' ? 'radio' : 'channels'}?open=${e.uid}`)}>{e.name}</a> },
+            { title: 'Channel', render: (_, e) => <a className={e.disabled ? 'disabled-name' : undefined} onClick={() => nav(`/${e.type === 'RADIO' ? 'radio' : 'channels'}?open=${e.uid}`)}>{e.name}</a> },
+            { title: 'State', width: 150, render: (_, e) => <EntryStateTag entry={e} showEnabled /> },
             {
               title: 'Stream URL',
               dataIndex: 'url',
@@ -228,7 +250,7 @@ export function MonitoringPage() {
           ]}
         />
         <Typography.Paragraph type="secondary" className="small" style={{ marginTop: 12 }}>
-          HEAD is tried first; when a server does not support it, a GET for the first few kilobytes is used. A failed HEAD alone never marks a stream offline. Results describe reachability from this server only — they do not guarantee playback on every Android device. Disabled entries and disabled playlists are not checked.
+          HEAD is tried first; when a server does not support it, a GET for the first few kilobytes is used. A failed HEAD alone never marks a stream offline. Results describe reachability from this server only — they do not guarantee playback on every Android device. Disabled entries and disabled playlists are not checked here: their status is the last one recorded. Entries marked <b>off by bot</b> were disabled by the daily stream check of the Telegram bot (08:05); it checks them every day and enables them again when the stream works. Enabling or disabling an entry by hand takes it out of the bot's control.
         </Typography.Paragraph>
       </Card>
     </>
