@@ -327,8 +327,9 @@ export interface ImportPreviewEntry {
   valid: boolean;
   issues: string[];
   duplicateInFile: number | null;
-  /** Matched by name + tag (tvg-id). match 'url' = name, tag and URL are the same (duplicate); 'identity' = another URL (url = the current one). */
-  duplicateOf: { uid: string; name: string; reason: string; match: 'url' | 'identity'; url: string } | null;
+  /** Matched by name + tag (tvg-id). match 'url' = name, tag and URL are the same (duplicate); 'identity' = another URL (url = the current one);
+   *  'other-source' = another URL, and the current entry was imported from another source link (updated only when picked). */
+  duplicateOf: { uid: string; name: string; reason: string; match: 'url' | 'identity' | 'other-source'; url: string } | null;
   /** New by name + tag, but a current channel has the same app identity ('identity', publishing rejects it) or stream URL ('url'). */
   conflict: { uid: string; name: string; match: 'url' | 'identity'; url: string } | null;
   /** A new row with the same app identity as this earlier new row of the file (publishing rejects both together). */

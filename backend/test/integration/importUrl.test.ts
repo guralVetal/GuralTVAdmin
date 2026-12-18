@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -99,6 +100,55 @@ describe('import from a link', () => {
     expect(names).toContain('Kino Two');
     expect(names).not.toContain('Kino One');
     expect(names).not.toContain('Sport Two');
+  });
+
+  it('marks imported channels with their source and does not let another source take them over unasked', async () => {
+    const { agent } = await setup();
+    const api = await login(agent);
+    const pid = 'default-tv';
+    const row = (name: string, url: string) => `#EXTINF:-1 tvg-id="${name}.ua" group-title="Новини",${name}\n${url}\n`;
+    const A = 'https://a.example/list.m3u';
+    const B = 'https://b.example/list.m3u';
+    const tagA = createHash('sha256').update(A).digest('hex').slice(0, 12);
+    const tagB = createHash('sha256').update(B).digest('hex').slice(0, 12);
+    const draft = async () =>
+      (await api.get(`/api/playlists/${pid}/export`).buffer(true).parse((res, cb) => {
+        let data = '';
+        res.on('data', (c: Buffer) => (data += c.toString()));
+        res.on('end', () => cb(null, data));
+      }).expect(200)).body as string;
+
+    // A channel added from a file belongs to no source; importing A with the same stream marks it as A's.
+    await api.post('/api/playlists/import', { playlistId: pid, content: '#EXTM3U\n' + row('Legacy', 'https://a.example/legacy.m3u8'), mode: 'merge', selected: [0] }).expect(200);
+    expect(await draft()).not.toMatch(/Legacy.ua"[^\n]*guraltv-src/);
+    const fromA = '#EXTM3U\n' + row('Shared', 'https://a.example/shared.m3u8') + row('Legacy', 'https://a.example/legacy.m3u8');
+    const r1 = await api.post('/api/playlists/import', { playlistId: pid, content: fromA, mode: 'merge', selected: [0, 1], updateUrls: true, sourceUrl: A }).expect(200);
+    expect(r1.body).toMatchObject({ added: 1, tagged: 1 });
+    let text = await draft();
+    expect(text).toContain(`tvg-id="Shared.ua" group-title="Новини" guraltv-src="${tagA}",Shared`);
+    expect(text).toContain(`guraltv-src="${tagA}",Legacy`);
+
+    // Source B has the same channel with another stream: the preview says it belongs to another source,
+    // and it is left alone unless picked.
+    const fromB = '#EXTM3U\n' + row('Shared', 'https://b.example/shared.m3u8') + row('Only B', 'https://b.example/only.m3u8');
+    const prev = await api.post('/api/playlists/import/preview', { playlistId: pid, content: fromB, sourceUrl: B }).expect(200);
+    expect(prev.body.entries[0].duplicateOf.match).toBe('other-source');
+    expect(prev.body.summary.urlChanges).toBe(0);
+    // The same content from A itself would be an ordinary URL update.
+    const prevA = await api.post('/api/playlists/import/preview', { playlistId: pid, content: fromB, sourceUrl: A }).expect(200);
+    expect(prevA.body.entries[0].duplicateOf.match).toBe('identity');
+
+    await api.post('/api/playlists/import', { playlistId: pid, content: fromB, mode: 'merge', selected: [1], updateUrls: true, sourceUrl: B }).expect(200);
+    text = await draft();
+    expect(text).toContain('https://a.example/shared.m3u8');
+    expect(text).toContain(`guraltv-src="${tagB}",Only B`);
+
+    // Picked explicitly, it is updated and moves to source B.
+    const r2 = await api.post('/api/playlists/import', { playlistId: pid, content: fromB, mode: 'merge', selected: [0], updateUrls: true, sourceUrl: B }).expect(200);
+    expect(r2.body).toMatchObject({ updated: 1 });
+    text = await draft();
+    expect(text).toContain('https://b.example/shared.m3u8');
+    expect(text).toContain(`guraltv-src="${tagB}",Shared`);
   });
 
   it('decodes the charset declared by the server', async () => {

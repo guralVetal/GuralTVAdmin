@@ -11,6 +11,7 @@ import {
   type Manifest,
   type ManifestPlaylist,
 } from '../../lib/manifest.js';
+import { entrySourceTag, SOURCE_ATTR } from '../../lib/sourceTag.js';
 import { JsonStore, Mutex } from '../../lib/store.js';
 import type { CatalogRepoClient, CommitInfo } from '../github/client.js';
 import type { AuditLog } from '../history/audit.js';
@@ -507,16 +508,22 @@ export class CatalogService {
    * How an imported entry relates to the playlist: a channel is matched by its name and tag (tvg-id) together.
    * match 'url': name, tag and stream URL are all the same (a real duplicate, skipped).
    * match 'identity': the same name and tag with another stream URL (importing updates the current entry's URL).
+   * match 'other-source': like 'identity', but the current entry was imported from another source link
+   * (its guraltv-src differs from `tag`): the wizard does not pre-select it, it is updated only when picked.
    * No match by name and tag: the entry is new.
+   * tag: sourceTag() of the import's source; absent (a file upload) means sources are not compared.
    */
-  private importMatch(doc: PlaylistDoc, candidate: M3uEntry) {
+  private importMatch(doc: PlaylistDoc, candidate: M3uEntry, tag?: string) {
     const key = importKey(candidate);
     const same = doc.entries.filter((e) => importKey(e) === key);
     if (!same.length) return null;
     const url = candidate.url.trim().toLowerCase();
     const exact = same.find((e) => e.url.trim().toLowerCase() === url);
     if (exact) return { entry: exact, reason: 'the same name, tag (tvg-id) and stream URL', match: 'url' as const };
-    return { entry: same[0], reason: 'the same name and tag (tvg-id) with another stream URL', match: 'identity' as const };
+    const foreign = (e: CatalogEntry) => !!tag && !!entrySourceTag(e) && entrySourceTag(e) !== tag;
+    const own = same.find((e) => !foreign(e));
+    if (own) return { entry: own, reason: 'the same name and tag (tvg-id) with another stream URL', match: 'identity' as const };
+    return { entry: same[0], reason: 'the same name and tag (tvg-id), imported from another source link', match: 'other-source' as const };
   }
 
   private assertNoDuplicate(doc: PlaylistDoc, e: M3uEntry, pType: ReturnType<typeof playlistType>, exceptUid?: string) {
@@ -787,6 +794,10 @@ export class CatalogService {
    * anything not matching by both name and tag is added as new.
    * updateUrls: an entry with the same name and tag as a current one but another stream URL
    * updates that entry's URL in place (uid, position, category and manual edits are kept) instead of being skipped.
+   * sourceTag: sourceTag() of the link or directory the entries come from. Added and updated entries are marked
+   * with it (guraltv-src), and so are unmarked current entries the source gives unchanged, so the playlist bot
+   * updates every channel only from its own source. `entries` are only what the admin picked, so a current entry
+   * of another source ('other-source' match) is updated, and taken over by this source, only when picked.
    */
   importEntries(
     user: string,
@@ -794,8 +805,10 @@ export class CatalogService {
     entries: M3uEntry[],
     mode: 'merge' | 'replace' | 'replace-groups',
     scope: string[] = [],
-    opts: { updateUrls?: boolean } = {},
+    opts: { updateUrls?: boolean; sourceTag?: string } = {},
   ) {
+    const tag = opts.sourceTag;
+    const withTag = (attrs: Record<string, string>) => (tag ? { ...attrs, [SOURCE_ATTR]: tag } : attrs);
     const p = this.playlistMeta(playlistId);
     const pType = playlistType(p);
     return this.mutate((s) => {
@@ -810,16 +823,18 @@ export class CatalogService {
       let added = 0;
       let updated = 0;
       let skipped = 0;
+      let tagged = 0;
       // Entries added or updated by this import: a repeated row in the file must not overwrite them again.
       const touched = new Set<string>();
       for (const e of entries) {
         const entry: CatalogEntry = { ...(touch(e) as M3uEntry), uid: 'n' + randomUUID().replace(/-/g, '').slice(0, 15) };
-        const dup = this.importMatch(doc, entry);
+        entry.attributes = withTag(entry.attributes);
+        const dup = this.importMatch(doc, entry, tag);
         if (dup) {
-          if (opts.updateUrls && dup.match === 'identity' && !touched.has(dup.entry.uid)) {
+          if (opts.updateUrls && dup.match !== 'url' && !touched.has(dup.entry.uid)) {
             const i = doc.entries.indexOf(dup.entry);
             const cur = dup.entry;
-            const next: CatalogEntry = { ...(touch(cur) as CatalogEntry), url: entry.url.trim(), urlSuffix: entry.urlSuffix, directives: withStreamHeaders(cur.directives, entry.directives) };
+            const next: CatalogEntry = { ...(touch(cur) as CatalogEntry), attributes: withTag(cur.attributes), url: entry.url.trim(), urlSuffix: entry.urlSuffix, directives: withStreamHeaders(cur.directives, entry.directives) };
             doc.entries[i] = next;
             touched.add(cur.uid);
             updated++;
@@ -837,6 +852,12 @@ export class CatalogService {
             });
             continue;
           }
+          if (dup.match === 'url' && tag && !entrySourceTag(dup.entry) && !touched.has(dup.entry.uid)) {
+            // The same channel and stream as the source gives: from now on it belongs to this source.
+            doc.entries[doc.entries.indexOf(dup.entry)] = { ...(touch(dup.entry) as CatalogEntry), attributes: withTag(dup.entry.attributes) };
+            touched.add(dup.entry.uid);
+            tagged++;
+          }
           skipped++;
           continue;
         }
@@ -844,8 +865,8 @@ export class CatalogService {
         touched.add(entry.uid);
         added++;
       }
-      this.audit.record({ user, action: mode === 'replace' ? 'playlist.replaced' : mode === 'replace-groups' ? 'playlist.replaced-groups' : 'playlist.imported', targetType: 'playlist', targetId: p.id, targetName: p.name, playlistId: p.id, after: { added, updated, skipped, removed, ...(mode === 'replace-groups' ? { categories: scope } : {}) } });
-      return { added, updated, skipped, removed };
+      this.audit.record({ user, action: mode === 'replace' ? 'playlist.replaced' : mode === 'replace-groups' ? 'playlist.replaced-groups' : 'playlist.imported', targetType: 'playlist', targetId: p.id, targetName: p.name, playlistId: p.id, after: { added, updated, skipped, removed, ...(tagged ? { tagged } : {}), ...(mode === 'replace-groups' ? { categories: scope } : {}) } });
+      return { added, updated, skipped, removed, tagged };
     });
   }
 
@@ -871,11 +892,11 @@ export class CatalogService {
    * For the import preview: the name + tag match of an entry (see importMatch) and, for an entry that is new
    * by that rule, a current channel it still collides with (the same app identity or the same stream URL).
    */
-  findImportMatch(playlistId: string, e: M3uEntry) {
+  findImportMatch(playlistId: string, e: M3uEntry, sourceTag?: string) {
     const p = this.playlistMeta(playlistId);
     const doc = this.state().docs[p.id];
     if (!doc) return { match: null, conflict: null };
-    const match = this.importMatch(doc, e);
+    const match = this.importMatch(doc, e, sourceTag);
     if (match) return { match, conflict: null };
     // The identity collision is checked first: publishing rejects it, while a shared URL is only a warning.
     const pType = playlistType(p);

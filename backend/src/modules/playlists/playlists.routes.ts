@@ -10,6 +10,7 @@ import type { PlaylistSource } from '../catalog/shared.js';
 import { withMonitoring } from '../channels/channels.routes.js';
 import { FetchError, fetchText } from '../monitoring/checker.js';
 import { categoryFor } from '../../lib/categories.js';
+import { sourceTag } from '../../lib/sourceTag.js';
 import { fetchStations, normaliseRbOptions, RadioBrowserError, radioBrowserOptions, stationsToM3u } from '../../lib/radioBrowser.js';
 
 const MAX_IMPORT_BYTES = 20 * 1024 * 1024;
@@ -34,6 +35,12 @@ const importApply = importBase.extend({
   /** Selected entries that match a current one by tvg-id / name but carry another URL update that entry's URL. */
   updateUrls: z.boolean().optional(),
 });
+
+/** sourceTag() of where import content came from; undefined for a file upload. */
+function importTag(b: { sourceUrl?: string; radioBrowser?: unknown }): string | undefined {
+  if (b.radioBrowser) return sourceTag({ kind: 'radio-browser', url: '' });
+  return b.sourceUrl ? sourceTag({ kind: 'url', url: b.sourceUrl }) : undefined;
+}
 
 export function playlistRoutes(ctx: Ctx, fetcher: typeof fetchText = fetchText) {
   const r = Router();
@@ -163,7 +170,7 @@ export function playlistRoutes(ctx: Ctx, fetcher: typeof fetchText = fetchText) 
   // ---- import: parse → preview → apply (never overwrites without explicit confirmation)
   const big = express.json({ limit: '25mb' });
 
-  function analyse(playlistId: string, content: string) {
+  function analyse(playlistId: string, content: string, tag?: string) {
     const meta = ctx.catalog.playlistMeta(playlistId);
     const pType = playlistType(meta);
     const doc = parseM3u(content);
@@ -191,7 +198,7 @@ export function playlistRoutes(ctx: Ctx, fetcher: typeof fetchText = fetchText) 
       const key = importKey(e);
       const dupInFile = seenKeys.get(key) ?? null;
       if (dupInFile === null) seenKeys.set(key, index);
-      const { match: dup, conflict } = ctx.catalog.findImportMatch(playlistId, e);
+      const { match: dup, conflict } = ctx.catalog.findImportMatch(playlistId, e, tag);
       let identityInFile: number | null = null;
       if (!dup && dupInFile === null) {
         const identity = stableKey(e, classify(e, pType === 'MIXED' ? null : pType));
@@ -228,7 +235,7 @@ export function playlistRoutes(ctx: Ctx, fetcher: typeof fetchText = fetchText) 
 
   r.post('/import/preview', big, (req, res) => {
     const b = parse(importBase, req.body);
-    const { doc, entries, meta } = analyse(b.playlistId, b.content);
+    const { doc, entries, meta } = analyse(b.playlistId, b.content, importTag(b));
     res.json({
       playlist: { id: meta.id, name: meta.name, type: playlistType(meta) },
       hasHeader: doc.header !== null,
@@ -293,7 +300,8 @@ export function playlistRoutes(ctx: Ctx, fetcher: typeof fetchText = fetchText) 
       throw badRequest('Replacing the playlist content requires explicit confirmation (confirmReplace: true)');
     }
     if (b.mode === 'replace-groups' && !b.groups?.length) throw badRequest('Choose the categories to replace');
-    const { doc, entries } = analyse(b.playlistId, b.content);
+    const tag = importTag(b);
+    const { doc, entries } = analyse(b.playlistId, b.content, tag);
     const wanted = new Set(b.selected);
     // `groups` are the source's own categories: only entries from them are imported.
     const sourcePicked = b.groups ? new Set(b.groups) : null;
@@ -305,7 +313,7 @@ export function playlistRoutes(ctx: Ctx, fetcher: typeof fetchText = fetchText) 
     // Replacing works on catalog categories: the ones the picked source categories map to,
     // or, with an assigned category, the one the imported entries land in.
     const scope = b.group ? [b.group] : [...new Set(entries.filter((_, i) => inPicked(i)).map((e) => e.group ?? ''))];
-    const result = ctx.catalog.importEntries(user(req), b.playlistId, picked, b.mode, scope, { updateUrls: b.updateUrls });
+    const result = ctx.catalog.importEntries(user(req), b.playlistId, picked, b.mode, scope, { updateUrls: b.updateUrls, sourceTag: tag });
     if (b.sourceUrl || b.radioBrowser) {
       const knownGroups = [...new Set(entries.map((e) => e.sourceGroup))];
       const origin: Pick<PlaylistSource, 'kind' | 'url' | 'radioBrowser'> = b.radioBrowser

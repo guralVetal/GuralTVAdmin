@@ -267,6 +267,22 @@ Three import modes:
 
 For a link, the chosen categories are remembered with it, so *Update from link* pre-selects them. Ticking every category is remembered as "all", so categories that appear in the source later are included too. Categories new since the last import are marked *new*, and remembered ones that vanished from the source are listed in a warning.
 
+### Which source a channel belongs to
+
+A playlist remembers only its last source, but channels can be merged into it from several links. The admin therefore marks every channel imported from a link or from Radio Browser with the attribute `guraltv-src`:
+- for a link, the value is the first 12 hex digits of the SHA-256 of the link (trimmed);
+- for Radio Browser, the value is `radio-browser`.
+
+The attribute is written to the published M3U file (players ignore unknown attributes), so the daily playlist update bot ([english_telegram_bot](https://github.com/guralVetal/english_telegram_bot), `playlist_updater.py`) can read it. The bot updates a channel's stream URL only from that channel's own source, so two sources with a channel of the same name and tag cannot overwrite each other's link.
+
+On import:
+- new entries and entries whose URL gets updated are marked with the import's source;
+- a current channel without the attribute that the source gives with the same stream URL gets marked too. Re-importing a link marks the channels added before this feature existed;
+- a channel marked with **another** source is shown as **other source** in the review step and is not pre-selected. If you select it, its URL is updated and it moves to the new source;
+- importing from a file sets no mark and does not compare sources.
+
+Channels without the attribute (added by hand, from a file, or imported before it existed) are updated by the bot from the playlist's current source, as before. A changed link (for example, a new token in the URL) counts as a new source: to move the old channels to it, select them (*other source*) in the import wizard.
+
 ### Radio Browser
 
 Radio and mixed playlists have a **Radio Browser** button (and *Add from Radio Browser* in the playlist menu). It opens the import wizard with the [Radio Browser](https://www.radio-browser.info) directory as the source:

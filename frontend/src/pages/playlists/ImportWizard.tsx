@@ -40,7 +40,9 @@ const catLabel = (key: string) => key || '(no category)';
 const isFresh = (e: ImportPreviewEntry) => e.valid && !e.duplicateOf && e.duplicateInFile === null;
 /** Same channel (name + tag) as a current entry but with another stream URL: importing it updates that URL. */
 const isUrlUpdate = (e: ImportPreviewEntry) => e.valid && e.duplicateOf?.match === 'identity' && e.duplicateInFile === null;
-type ImportResult = { added: number; updated: number; skipped: number; removed: number };
+/** Same channel, but the current entry came from another source link: not pre-selected; picking it moves it to this source. */
+const isOtherSource = (e: ImportPreviewEntry) => e.valid && e.duplicateOf?.match === 'other-source' && e.duplicateInFile === null;
+type ImportResult = { added: number; updated: number; skipped: number; removed: number; tagged?: number };
 
 /** Result of a stream check of a channel offered by the import (not stored on the server). */
 interface StreamCheck {
@@ -167,7 +169,7 @@ export function ImportWizard({
   const shownEntries = useMemo(() => (preview?.entries ?? []).filter((e) => groupSet.has(e.sourceGroup)), [preview, groupSet]);
   const selectedUpdates = useMemo(() => {
     const sel = new Set(selected);
-    return (preview?.entries ?? []).filter((e) => sel.has(e.index) && isUrlUpdate(e)).length;
+    return (preview?.entries ?? []).filter((e) => sel.has(e.index) && (isUrlUpdate(e) || isOtherSource(e))).length;
   }, [preview, selected]);
   const visibleCategories = categories.filter((c) => catLabel(c.key).toLowerCase().includes(catSearch.trim().toLowerCase()));
 
@@ -183,7 +185,7 @@ export function ImportWizard({
   }, [preview, replaceScope]);
 
   /** The server downloads the link (with SSRF protection); the browser never fetches it directly. */
-  const fetchUrl = async (): Promise<{ name: string; content: string; sourceUrl: string } | null> => {
+  const fetchUrl = async (): Promise<Loaded | null> => {
     setFetching(true);
     setParseError(null);
     try {
@@ -308,7 +310,7 @@ export function ImportWizard({
     setLoading(true);
     setParseError(null);
     try {
-      const { data } = await api.post<ImportPreview>('/playlists/import/preview', { playlistId, content: f.content, filename: f.name });
+      const { data } = await api.post<ImportPreview>('/playlists/import/preview', { playlistId, content: f.content, filename: f.name, sourceUrl: f.sourceUrl, radioBrowser: f.rb });
       clearStreams();
       setPreview(data);
       // Pre-select what was picked last time from this link; otherwise every category.
@@ -387,7 +389,12 @@ export function ImportWizard({
               <Tag color="processing">URL changed</Tag>
             </Tooltip>
           )}
-          {e.duplicateOf && !isUrlUpdate(e) && <Tooltip title={`Already in playlist as "${e.duplicateOf.name}" (${e.duplicateOf.reason})`}><Tag color="warning">duplicate</Tag></Tooltip>}
+          {e.duplicateOf && isOtherSource(e) && (
+            <Tooltip title={<>Already in playlist as "{e.duplicateOf.name}", imported from another source link: the daily update takes its URL from there. Not selected by default; if selected, its URL is updated and from then on it is updated from this source.<br />Current: {e.duplicateOf.url}<br />New: {e.url}</>}>
+              <Tag color="purple">other source</Tag>
+            </Tooltip>
+          )}
+          {e.duplicateOf && !isUrlUpdate(e) && !isOtherSource(e) && <Tooltip title={`Already in playlist as "${e.duplicateOf.name}" (${e.duplicateOf.reason})`}><Tag color="warning">duplicate</Tag></Tooltip>}
           {e.duplicateInFile !== null && <Tooltip title={`Same name and tag as row ${e.duplicateInFile + 1}`}><Tag color="warning">repeated</Tag></Tooltip>}
           {e.conflict?.match === 'identity' && (
             <Tooltip title={`New by name and tag, but "${e.conflict.name}" already has the same app identity (tvg-id or name). Publishing rejects two channels with one identity: fix the tag or name of one of them.`}>
@@ -719,7 +726,7 @@ export function ImportWizard({
         <Result
           status="success"
           title="Import applied to the working copy"
-          subTitle={`${result.added} added, ${result.updated ? `${result.updated} stream URLs updated, ` : ''}${result.skipped} skipped as duplicates${result.removed ? `, ${result.removed} removed` : ''}.`}
+          subTitle={`${result.added} added, ${result.updated ? `${result.updated} stream URLs updated, ` : ''}${result.skipped} skipped as duplicates${result.removed ? `, ${result.removed} removed` : ''}${result.tagged ? `, ${result.tagged} existing channels marked as coming from this source` : ''}.`}
           extra={<Button type="primary" onClick={close}>Close</Button>}
         />
       )}
