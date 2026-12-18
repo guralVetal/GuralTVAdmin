@@ -4,9 +4,12 @@ import type { Entry } from '../types';
 
 type StateFields = Pick<Entry, 'disabled' | 'autoDisabled' | 'autoDisabledAt'>;
 
+/** Entries disabled by hand are still checked by the bot. */
+export const MANUAL_TIP = 'Disabled by hand. The stream-check bot still updates its link and checks it daily, and enables it when the stream works; delete the entry to remove it for good.';
+
 /** Tooltip for an entry the stream-check bot disabled. */
 export function autoDisabledTip(e: StateFields): string {
-  return `Disabled by the stream-check bot${e.autoDisabledAt ? ` on ${e.autoDisabledAt}` : ''}: the stream did not work. The bot enables it again when the stream works. Enable or disable it by hand to take it out of the bot's control.`;
+  return `Disabled by the stream-check bot${e.autoDisabledAt ? ` on ${e.autoDisabledAt}` : ''}: the stream did not work. The bot enables it again when the stream works.`;
 }
 
 /**
@@ -26,7 +29,7 @@ export function EntryStateTag({ entry, showEnabled = false }: { entry: StateFiel
     );
   }
   return (
-    <Tooltip title="Disabled by hand: the stream-check bot never enables it.">
+    <Tooltip title={MANUAL_TIP}>
       <Tag bordered={false} className="status-tag">
         <Power size={12} />
         disabled

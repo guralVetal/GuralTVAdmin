@@ -631,7 +631,7 @@ export class CatalogService {
 
   /**
    * A state set by hand always drops the stream-check bot's mark (AUTO_OFF_ATTR): an entry enabled by hand loses a
-   * stale mark, and disabling an entry the bot disabled makes it a manual one that the bot never re-enables.
+   * stale mark, and an entry disabled by hand shows as such. (The bot still enables either kind once its stream works.)
    */
   setDisabled(user: string, uid: string, disabled: boolean): EntryView {
     const { p, index, entry } = this.locate(uid);
@@ -661,7 +661,7 @@ export class CatalogService {
   duplicateEntry(user: string, uid: string): EntryView {
     const { p, index, entry } = this.locate(uid);
     const kind = classify(entry, playlistType(p));
-    // Without the bot's mark: the copy is disabled by hand, the bot must not enable it.
+    // Without the bot's mark: the copy is disabled by hand, not by the bot.
     const { 'tvg-id': _id, [AUTO_OFF_ATTR]: _auto, ...attrs } = entry.attributes;
     const copy: CatalogEntry = {
       ...(touch(entry) as CatalogEntry),

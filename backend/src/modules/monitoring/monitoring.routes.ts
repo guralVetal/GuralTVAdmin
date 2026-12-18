@@ -4,6 +4,7 @@ import type { Ctx } from '../../context.js';
 import { h, paginate, paginationSchema, parse, user } from '../../middleware/http.js';
 import { withMonitoring } from '../channels/channels.routes.js';
 import { streamProbe, upstreamHeaders } from '../player/media.js';
+import { findDuplicates } from './duplicates.js';
 
 export function monitoringRoutes(ctx: Ctx) {
   const r = Router();
@@ -71,6 +72,8 @@ export function monitoringRoutes(ctx: Ctx) {
          * (disabled by the stream-check bot), 'manual' (disabled by hand) or 'all'.
          */
         state: z.enum(['enabled', 'disabled', 'bot', 'manual', 'all']).optional(),
+        /** Only entries that have copies (the same stream URL or tvg-id / name), in one playlist or the whole catalog. */
+        duplicates: z.enum(['playlist', 'catalog']).optional(),
       }),
       req.query,
     );
@@ -89,8 +92,43 @@ export function monitoringRoutes(ctx: Ctx) {
       })
       .map((e) => withMonitoring(ctx, e));
     if (q.status) items = items.filter((i) => i.monitoring.status === q.status);
+    let duplicateGroups: number | undefined;
+    if (q.duplicates) {
+      // Copies are looked for among all entries of enabled playlists, whatever the other filters show.
+      const pool = ctx.catalog
+        .allEntries({ type: q.type })
+        .filter((e) => q.includeDisabled === 'true' || enabledPlaylists.has(e.playlistId));
+      const dups = findDuplicates(pool, q.duplicates);
+      const order = new Map(pool.map((e, i) => [e.uid, i]));
+      const groupOrder = new Map<string, number>();
+      for (const e of pool) {
+        const d = dups.get(e.uid);
+        if (d && !groupOrder.has(d.group)) groupOrder.set(d.group, groupOrder.size);
+      }
+      // Copies of one channel next to each other, groups in catalog order.
+      const withDup = items
+        .filter((i) => dups.has(i.uid))
+        .map((i) => ({ ...i, duplicates: dups.get(i.uid)! }))
+        .sort((a, b) => groupOrder.get(a.duplicates.group)! - groupOrder.get(b.duplicates.group)! || order.get(a.uid)! - order.get(b.uid)!);
+      duplicateGroups = new Set(withDup.map((i) => i.duplicates.group)).size;
+      items = withDup;
+    }
     const autoDisabled = inEnabled.filter((e) => e.autoDisabled).length;
-    res.json({ ...paginate(items, q.page, q.pageSize), stats: ctx.monitoring.stats(), autoDisabled, job: ctx.monitoring.currentJob() });
+    res.json({ ...paginate(items, q.page, q.pageSize), stats: ctx.monitoring.stats(), autoDisabled, duplicateGroups, job: ctx.monitoring.currentJob() });
+  });
+
+  /** Enables or disables many entries (TV and radio alike) at once. Unknown ids fail the whole request. */
+  r.post('/state', (req, res) => {
+    const { ids, disabled } = parse(z.object({ ids: z.array(z.string()).min(1).max(5000), disabled: z.boolean() }), req.body);
+    const unique = [...new Set(ids)];
+    for (const uid of unique) ctx.catalog.getEntry(uid); // 404 before anything changes
+    let changed = 0;
+    for (const uid of unique) {
+      const before = ctx.catalog.getEntry(uid);
+      const after = ctx.catalog.setDisabled(user(req), uid, disabled);
+      if (before.disabled !== after.disabled) changed++;
+    }
+    res.json({ changed, total: unique.length });
   });
 
   return r;

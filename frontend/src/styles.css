@@ -160,3 +160,4 @@ body { background: var(--bg); -webkit-font-smoothing: antialiased; }
 @media (max-width: 640px) { .radio-bar-volume { display: none; } }
 .tag-link { cursor: pointer; }
 .tag-link:hover { filter: brightness(1.15); }
+.dup-shade > td { background: rgba(250, 173, 20, 0.06); }

@@ -1,5 +1,11 @@
 export type ContentType = 'TV' | 'RADIO';
 export type PlaylistType = 'TV' | 'RADIO' | 'MIXED';
+export interface DuplicateInfo {
+  group: string;
+  count: number;
+  others: { uid: string; name: string; playlistId: string; playlistName: string; disabled: boolean; url: string; sameUrl: boolean }[];
+}
+
 export type StreamStatus = 'online' | 'offline' | 'timeout' | 'error' | 'unknown' | 'checking';
 
 export interface Paged<T> {
@@ -45,6 +51,8 @@ export interface Entry {
   stableKey: string;
   change: 'unchanged' | 'added' | 'modified';
   monitoring: MonitoringInfo;
+  /** Only in /monitoring/results with the duplicates filter: the other copies of this channel. */
+  duplicates?: DuplicateInfo;
 }
 
 export interface EntryDetails extends Entry {

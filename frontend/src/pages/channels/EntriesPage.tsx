@@ -9,7 +9,6 @@ import {
   ExternalLink,
   FolderInput,
   ListPlus,
-  Lock,
   MoreHorizontal,
   Pencil,
   Plus,
@@ -149,9 +148,6 @@ export function EntriesPage({ kind }: { kind: ContentType }) {
       { key: 'dup', icon: <Copy size={14} />, label: 'Duplicate', onClick: () => actions.duplicate.mutate(e.uid) },
       { key: 'copy', icon: <ListPlus size={14} />, label: 'Add to another playlist', onClick: () => setCopying(e) },
       { key: 'toggle', icon: <Power size={14} />, label: e.disabled ? 'Enable' : 'Disable', onClick: () => actions.setDisabled.mutate({ uid: e.uid, disabled: !e.disabled }) },
-      ...(e.autoDisabled
-        ? [{ key: 'keep', icon: <Lock size={14} />, label: 'Keep disabled (bot won’t enable it)', onClick: () => actions.setDisabled.mutate({ uid: e.uid, disabled: true }) }]
-        : []),
       { type: 'divider' as const },
       { key: 'del', icon: <Trash2 size={14} />, label: 'Delete', danger: true, onClick: () => confirmDelete(e) },
     ],

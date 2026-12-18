@@ -40,8 +40,8 @@ export interface CatalogState {
 
 /**
  * Set by the stream-check bot (english_telegram_bot, stream_checker.py) on an entry it disabled because the stream
- * did not work; the value is the date. The bot re-enables such entries when the stream works again and never
- * touches entries disabled without it (by hand). It stays an extra attribute, so it can be edited in the form.
+ * did not work; the value is the date. Entries disabled by hand (without it) are checked too: the bot
+ * updates their links and enables any entry whose stream works, so the mark only tells who disabled it. It stays an extra attribute, so it can be edited in the form.
  */
 export const AUTO_OFF_ATTR = 'guraltv-auto-off';
 

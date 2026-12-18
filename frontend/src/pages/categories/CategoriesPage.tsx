@@ -199,7 +199,7 @@ function CategoryTable({ kind }: { kind: ContentType }) {
                     </Tooltip>
                   )}
                   {manual > 0 && (
-                    <Tooltip title="Disabled by hand: the bot never enables them. Click to list them.">
+                    <Tooltip title="Disabled by hand. The bot still checks them daily and enables those whose stream works. Click to list them.">
                       <Tag bordered={false} className="status-tag tag-link" onClick={() => list('manual')}>
                         <Power size={12} />
                         {manual} by hand
