@@ -15,7 +15,7 @@ import type { ContentType, Entry, PlaylistOverview } from '../../types';
 import { fmtAgo, fmtDate, fmtSource, shortSha } from '../../utils/format';
 import { ImportWizard } from './ImportWizard';
 import { PlayButton } from '../../player/PlayButton';
-import { PlaylistMetaModal, showValidation, validatePlaylist } from './PlaylistsPage';
+import { PlaylistMetaModal, showValidation, useDeletePlaylist, validatePlaylist } from './PlaylistsPage';
 
 type Detail = PlaylistOverview & { items: Entry[] };
 
@@ -35,6 +35,7 @@ export function PlaylistDetailPage() {
   const move = useAction(({ e, to }: { e: Entry; to: number }) => api.post(`${entryBase(e.type)}/${e.uid}/move`, { toIndex: to }));
   const toggle = useAction(({ e }: { e: Entry }) => api.patch(`${entryBase(e.type)}/${e.uid}/state`, { disabled: !e.disabled }));
   const setEnabled = useAction((enabled: boolean) => api.put(`/playlists/${id}`, { enabled }), 'Playlist state updated');
+  const confirmDelete = useDeletePlaylist(() => nav('/playlists'));
 
   const items = useMemo(() => {
     const q = search.toLowerCase();
@@ -92,6 +93,7 @@ export function PlaylistDetailPage() {
               ))}
             <Button icon={<Download size={15} />} href={`/api/playlists/${id}/export`}>Export</Button>
             <Button icon={<CheckCircle2 size={15} />} onClick={async () => data && showValidation(modal, await validatePlaylist(id), data.name)}>Validate</Button>
+            <Button danger icon={<Trash2 size={15} />} disabled={!data} onClick={() => data && confirmDelete(data)}>Delete</Button>
             {canAddTv && <Button type="primary" icon={<Plus size={15} />} onClick={() => setAdding('TV')}>TV channel</Button>}
             {canAddRadio && <Button type="primary" icon={<Plus size={15} />} onClick={() => setAdding('RADIO')}>Radio station</Button>}
           </Space>

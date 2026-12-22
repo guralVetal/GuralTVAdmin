@@ -93,16 +93,38 @@ function PreviewPanel({ preview }: { preview: Preview }) {
                 <Tag>{totals.cats} category changes</Tag>
                 <Tag>{totals.logos} logo updates</Tag>
                 <Tag color="cyan">catalog v{preview.catalogVersionBefore} → v{preview.catalogVersionAfter}</Tag>
+                {preview.deletedPlaylists.length > 0 && <Tag color="red">{preview.deletedPlaylists.length} playlist(s) deleted</Tag>}
               </Space>
+              {preview.deletedPlaylists.length > 0 && (
+                <Alert
+                  type="warning"
+                  showIcon
+                  style={{ marginBottom: 12 }}
+                  message="Playlists to delete"
+                  description={
+                    <ul style={{ margin: 0, paddingLeft: 18 }}>
+                      {preview.deletedPlaylists.map((d) => (
+                        <li key={d.id}>
+                          <b>{d.name}</b> <span className="mono muted small">{d.id} · {d.path}</span> — {d.entries} entries. The file is deleted, the playlist leaves manifest.json and the app removes it from devices; the id stays reserved.
+                        </li>
+                      ))}
+                    </ul>
+                  }
+                />
+              )}
               {changed.length ? (
                 <Collapse defaultActiveKey={changed.map((p) => p.id)} items={changed.map((p) => ({ key: p.id, label: <Space>{p.name}<span className="mono muted small">{p.path}</span>{p.isNew && <Tag color="cyan">new</Tag>}{p.contentChanged && <Tag color="purple">v{p.versionBefore ?? 0} → v{p.versionAfter}</Tag>}</Space>, children: <PlaylistChanges p={p} /> }))} />
-              ) : (
+              ) : preview.deletedPlaylists.length ? null : (
                 <Empty description="No changes compared to the published catalog" />
               )}
             </>
           ),
         },
-        ...preview.files.map((f) => ({ key: f.path, label: <span className="mono">{f.path}</span>, children: <DiffView before={f.before} after={f.after} /> })),
+        ...preview.files.map((f) => ({
+          key: f.path,
+          label: <span className={f.deleted ? 'mono del-text' : 'mono'}>{f.path}{f.deleted ? ' (deleted)' : ''}</span>,
+          children: f.deleted ? <Alert type="warning" showIcon message={`${f.path} is deleted from the repository at publication.`} /> : <DiffView before={f.before} after={f.after} />,
+        })),
       ]}
     />
   );
@@ -338,7 +360,7 @@ export function PublishingPage() {
               One commit will be created on <b>{status?.branch}</b> of <span className="mono">{status?.repoUrl?.replace('https://github.com/', '')}</span>, changing:
             </Typography.Paragraph>
             <ul>
-              {preview.files.map((f) => <li key={f.path} className="mono">{f.path}</li>)}
+              {preview.files.map((f) => <li key={f.path} className="mono">{f.path}{f.deleted && <Tag color="red" style={{ marginLeft: 8 }}>delete</Tag>}</li>)}
             </ul>
             <Typography.Paragraph>
               Catalog version v{preview.catalogVersionBefore} → <b>v{preview.catalogVersionAfter}</b>.{' '}

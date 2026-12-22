@@ -12,7 +12,8 @@ export interface CommitInfo {
 
 export interface FileChange {
   path: string;
-  content: string;
+  /** null deletes the file. */
+  content: string | null;
 }
 
 /** Operations the admin needs from the catalog repository. Implemented with Octokit; faked in tests. */
@@ -145,7 +146,12 @@ export class OctokitCatalogClient implements CatalogRepoClient {
       const { data: tree } = await this.octokit.git.createTree({
         ...this.base,
         base_tree: parent.tree.sha,
-        tree: files.map((f) => ({ path: f.path, mode: '100644' as const, type: 'blob' as const, content: f.content })),
+        // A null sha removes the path from the tree (a deleted playlist file).
+        tree: files.map((f) =>
+          f.content === null
+            ? { path: f.path, mode: '100644' as const, type: 'blob' as const, sha: null }
+            : { path: f.path, mode: '100644' as const, type: 'blob' as const, content: f.content },
+        ),
       });
       const { data: commit } = await this.octokit.git.createCommit({
         ...this.base,

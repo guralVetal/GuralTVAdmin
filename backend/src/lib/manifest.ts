@@ -28,6 +28,17 @@ export interface Manifest {
 
 export const SUPPORTED_SCHEMA_VERSION = 1;
 
+/**
+ * Manifest field listing the ids of deleted playlists, so an id is never given to other content.
+ * The Android app, the playlist bot and tools/update_manifest.py ignore and keep unknown fields.
+ */
+export const RETIRED_IDS_KEY = 'retiredPlaylistIds';
+
+export function retiredIds(m: Manifest): string[] {
+  const v = m[RETIRED_IDS_KEY];
+  return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+}
+
 export function sha256Hex(content: string | Buffer): string {
   return createHash('sha256').update(content).digest('hex');
 }

@@ -1,5 +1,5 @@
 import { Alert, App, Badge, Button, Card, Dropdown, Form, Input, Modal, Select, Space, Switch, Table, Tag, Tooltip, Typography } from 'antd';
-import { CheckCircle2, Download, ExternalLink, Link2, ListMusic, MoreHorizontal, Pencil, Plus, QrCode, Radio as RadioIcon, RefreshCw, Upload } from 'lucide-react';
+import { CheckCircle2, Download, ExternalLink, Link2, ListMusic, MoreHorizontal, Pencil, Plus, QrCode, Radio as RadioIcon, RefreshCw, Trash2, Upload } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { IssueList } from '../../components/IssueList';
@@ -86,6 +86,43 @@ export function PlaylistMetaModal({
   );
 }
 
+/**
+ * Opens the delete confirmation for a playlist: the admin types its id. The deletion is a working-copy change;
+ * a published playlist leaves manifest.json and the repository at the next publication.
+ */
+export function useDeletePlaylist(onDeleted?: () => void) {
+  const { modal } = App.useApp();
+  const del = useAction(
+    (p: PlaylistOverview) => api.delete<{ published: boolean }>(`/playlists/${p.id}`, { data: { confirm: p.id } }).then((r) => r.data),
+    (r) => (r.published ? 'Playlist deleted in the working copy; publish to remove it from the catalog' : 'Playlist deleted'),
+  );
+  return (p: PlaylistOverview) => {
+    const inst = modal.confirm({
+      title: `Delete playlist "${p.name}"?`,
+      width: 520,
+      okText: 'Delete',
+      okButtonProps: { danger: true, disabled: true },
+      content: (
+        <Space direction="vertical" style={{ width: '100%' }}>
+          <Typography.Paragraph style={{ marginBottom: 0 }}>
+            {p.entries} entries and the remembered import source are removed.{' '}
+            {p.isNew
+              ? 'The playlist was never published, so nothing else changes.'
+              : `After publishing, ${p.path} is deleted from the repository, the playlist leaves manifest.json and the Android app removes it from devices. Its id stays reserved and is never reused.`}
+          </Typography.Paragraph>
+          <Typography.Text type="secondary">Until you publish, "Discard changes" on the Publishing page brings it back.</Typography.Text>
+          <Typography.Text>Type <b className="mono">{p.id}</b> to confirm:</Typography.Text>
+          <Input autoFocus onChange={(e) => inst.update({ okButtonProps: { danger: true, disabled: e.target.value.trim() !== p.id } })} />
+        </Space>
+      ),
+      onOk: async () => {
+        await del.mutateAsync(p);
+        onDeleted?.();
+      },
+    });
+  };
+}
+
 export const validatePlaylist = (id: string) => api.post<ValidationResult>(`/playlists/${id}/validate`).then((r) => r.data);
 
 export function showValidation(modal: ReturnType<typeof App.useApp>['modal'], v: ValidationResult, name: string) {
@@ -108,11 +145,12 @@ export function PlaylistsPage() {
   const [creating, setCreating] = useState(false);
   const [importing, setImporting] = useState<{ id?: string; url?: string; rb?: boolean } | null>(sp.get('import') ? {} : null);
   const toggle = useAction(({ id, enabled }: { id: string; enabled: boolean }) => api.put(`/playlists/${id}`, { enabled }), 'Playlist state updated');
+  const confirmDelete = useDeletePlaylist();
 
   const confirmToggle = (p: PlaylistOverview) =>
     modal.confirm({
       title: p.enabled ? `Disable "${p.name}"?` : `Enable "${p.name}"?`,
-      content: p.enabled ? 'After publishing, the Android app removes this playlist from devices (enabled: false). The entry stays in manifest.json and its id is never reused.' : 'After publishing, apps download the playlist again.',
+      content: p.enabled ? 'After publishing, the Android app removes this playlist from devices (enabled: false). The entry and its file stay in the catalog, so it can be enabled again; to remove it for good, delete it.' : 'After publishing, apps download the playlist again.',
       onOk: () => toggle.mutateAsync({ id: p.id, enabled: !p.enabled }),
     });
 
@@ -196,6 +234,8 @@ export function PlaylistsPage() {
                       { key: 'validate', icon: <CheckCircle2 size={14} />, label: 'Validate', onClick: async () => showValidation(modal, await validatePlaylist(p.id), p.name) },
                       { key: 'toggle', label: p.enabled ? 'Disable' : 'Enable', onClick: () => confirmToggle(p) },
                       { key: 'publish', label: 'Publish changes…', onClick: () => nav('/publishing') },
+                      { type: 'divider' as const },
+                      { key: 'delete', icon: <Trash2 size={14} />, danger: true, label: 'Delete playlist…', onClick: () => confirmDelete(p) },
                     ],
                   }}
                 >

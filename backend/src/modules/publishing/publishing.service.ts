@@ -205,15 +205,24 @@ export class PublishingService {
         changedLogos: modified.filter((m) => m.changes.some((c) => c.field === 'logo')).length,
       };
     });
+    const deletedPlaylists = out.deletedFiles.map((d) => ({
+      id: d.playlistId,
+      name: d.name,
+      path: d.path,
+      entries: (s.baseDocs[d.playlistId]?.entries ?? []).length,
+      version: s.baseManifest.playlists.find((p) => p.id === d.playlistId)?.version ?? null,
+    }));
     return {
       baseSha: s.baseSha,
       changed: out.changed,
       catalogVersionBefore: s.baseManifest.version,
       catalogVersionAfter: out.manifest.version,
       playlists,
+      deletedPlaylists,
       validation: this.validate(out),
       files: [
         ...out.files.filter((f) => f.changed).map((f) => ({ path: f.path, before: f.baseText, after: f.text })),
+        ...out.deletedFiles.map((d) => ({ path: d.path, before: d.baseText, after: '', deleted: true })),
         ...(out.manifestChanged ? [{ path: 'manifest.json', before: s.baseManifestText, after: out.manifestText }] : []),
         ...out.sharedFiles.filter((f) => f.changed).map((f) => ({ path: f.path, before: f.baseText, after: f.text })),
       ],
@@ -223,7 +232,7 @@ export class PublishingService {
   pendingSummary() {
     const p = this.preview();
     const shared = this.catalog.buildOutput().sharedFiles.filter((f) => f.changed).length;
-    const count = shared + p.playlists.reduce((n, x) => n + x.added.length + x.removed.length + x.modified.length + x.metaChanges.length + (x.reordered ? 1 : 0), 0);
+    const count = shared + p.deletedPlaylists.length + p.playlists.reduce((n, x) => n + x.added.length + x.removed.length + x.modified.length + x.metaChanges.length + (x.reordered ? 1 : 0), 0);
     return { changed: p.changed, count, files: p.files.map((f) => f.path) };
   }
 
@@ -252,15 +261,17 @@ export class PublishingService {
         .filter((p) => out.changedPlaylists.includes(p.id))
         .map((p) => ({ id: p.id, versionBefore: s.baseManifest.playlists.find((b) => b.id === p.id)?.version ?? 0, versionAfter: p.version }));
       const sharedFiles = out.sharedFiles.filter((f) => f.changed);
-      const catalogChanged = out.manifestChanged || out.files.some((f) => f.changed);
+      const catalogChanged = out.manifestChanged || out.files.some((f) => f.changed) || out.deletedFiles.length > 0;
+      const parts = [...versions.map((v) => `${v.id} v${v.versionAfter}`), ...out.deletedFiles.map((d) => `${d.playlistId} deleted`)];
       const commitMessage =
         message?.trim() ||
         (catalogChanged
-          ? `Update catalog to v${out.manifest.version}` + (versions.length ? `: ${versions.map((v) => `${v.id} v${v.versionAfter}`).join(', ')}` : '')
+          ? `Update catalog to v${out.manifest.version}` + (parts.length ? `: ${parts.join(', ')}` : '')
           : `Update admin data: ${sharedFiles.map((f) => f.path).join(', ')}`) +
           `\n\nPublished by ${user} via GuralTV Admin.`;
       const files = [
         ...out.files.filter((f) => f.changed).map((f) => ({ path: f.path, content: f.text })),
+        ...out.deletedFiles.map((d) => ({ path: d.path, content: null })),
         ...(catalogChanged ? [{ path: 'manifest.json', content: out.manifestText }] : []),
         ...sharedFiles.map((f) => ({ path: f.path, content: f.text })),
       ];

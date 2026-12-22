@@ -80,7 +80,10 @@ export class FakeGitHub implements CatalogRepoClient {
     if (parentSha !== this.head) throw conflict('stale', { remoteSha: this.head }, 'STALE_BASE');
     const sha = nextSha();
     const next = { ...this.files };
-    for (const f of files) next[f.path] = f.content;
+    for (const f of files) {
+      if (f.content === null) delete next[f.path];
+      else next[f.path] = f.content;
+    }
     this.commits.set(sha, { sha, parent: parentSha, files: next, message, date: new Date().toISOString() });
     this.head = sha;
     return this.info(this.commits.get(sha)!);

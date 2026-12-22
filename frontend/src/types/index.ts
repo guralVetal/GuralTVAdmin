@@ -230,8 +230,10 @@ export interface Preview {
   catalogVersionBefore: number;
   catalogVersionAfter: number;
   playlists: PlaylistDiff[];
+  /** Published playlists deleted in the working copy: removed from manifest.json and the repository. */
+  deletedPlaylists: { id: string; name: string; path: string; entries: number; version: number | null }[];
   validation: ValidationResult;
-  files: { path: string; before: string | null; after: string }[];
+  files: { path: string; before: string | null; after: string; deleted?: boolean }[];
 }
 
 export interface AuditRecord {

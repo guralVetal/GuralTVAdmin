@@ -7,6 +7,8 @@ import {
   applyVersioning,
   parseManifest,
   pathFromUrl,
+  RETIRED_IDS_KEY,
+  retiredIds,
   serializeManifest,
   type Manifest,
   type ManifestPlaylist,
@@ -63,8 +65,17 @@ export interface SharedOutputFile {
   changed: boolean;
 }
 
+/** A published playlist deleted in the working copy: its file is removed from the repository at publication. */
+export interface DeletedFile {
+  playlistId: string;
+  name: string;
+  path: string;
+  baseText: string | null;
+}
+
 export interface CatalogOutput {
   files: OutputFile[];
+  deletedFiles: DeletedFile[];
   /** Shared admin data files (admin/*.json); `changed` ones are published with the catalog. */
   sharedFiles: SharedOutputFile[];
   manifest: Manifest;
@@ -295,6 +306,14 @@ export class CatalogService {
         if (JSON.stringify(draftP[key]) !== JSON.stringify(baseP[key])) (remoteP as Record<string, unknown>)[key] = draftP[key];
       }
     }
+    // Local deletions: playlists of the old base that the draft no longer has.
+    const deleted = new Set(current.baseManifest.playlists.filter((b) => !current.manifest.playlists.some((p) => p.id === b.id)).map((b) => b.id));
+    if (deleted.size) {
+      manifest.playlists = manifest.playlists.filter((p) => !deleted.has(p.id));
+      for (const id of deleted) report.keptLocal.push(id);
+    }
+    const retired = [...new Set([...retiredIds(remote.manifest), ...retiredIds(current.manifest)])];
+    if (retired.length) manifest[RETIRED_IDS_KEY] = retired;
 
     const docs: Record<string, PlaylistDoc> = {};
     for (const p of manifest.playlists) {
@@ -407,14 +426,21 @@ export class CatalogService {
       const changed = sharedChanged(key, baseShared, shared);
       return { key, path: SHARED_FILES[key], text: changed ? serializeShared(key, shared) : (baseText ?? serializeShared(key, shared)), baseText, changed };
     });
+    const kept = new Set(files.map((f) => f.path));
+    const deletedFiles: DeletedFile[] = s.baseManifest.playlists
+      .filter((b) => !s.manifest.playlists.some((p) => p.id === b.id))
+      .map((b) => ({ playlistId: b.id, name: b.name, path: pathFromUrl(b.url, this.rawPrefix), baseText: s.baseTexts[b.id] ?? null }))
+      // A file another playlist still uses is never removed.
+      .filter((d) => !kept.has(d.path));
     return {
       files,
+      deletedFiles,
       sharedFiles,
       manifest: v.manifest,
       manifestText: v.changed ? serializeManifest(v.manifest) : s.baseManifestText,
       manifestChanged: v.changed,
       changedPlaylists: v.changedPlaylists,
-      changed: v.changed || files.some((f) => f.changed) || sharedFiles.some((f) => f.changed),
+      changed: v.changed || files.some((f) => f.changed) || deletedFiles.length > 0 || sharedFiles.some((f) => f.changed),
     };
   }
 
@@ -746,6 +772,9 @@ export class CatalogService {
       if (s.manifest.playlists.some((p) => p.id === input.id) || s.baseManifest.playlists.some((p) => p.id === input.id)) {
         throw conflict(`Playlist id '${input.id}' is already used. Ids must never be reused.`);
       }
+      if (retiredIds(s.manifest).includes(input.id) || retiredIds(s.baseManifest).includes(input.id)) {
+        throw conflict(`Playlist id '${input.id}' belonged to a deleted playlist. Ids must never be reused.`);
+      }
       const path = `playlists/${input.id}.m3u`;
       const url = this.rawPrefix + path;
       if (s.manifest.playlists.some((p) => p.url === url)) throw conflict(`File ${path} is already used by another playlist`);
@@ -763,6 +792,41 @@ export class CatalogService {
       s.docs[p.id] = { header: '#EXTM3U', preamble: [], trailer: [], entries: [] };
       this.audit.record({ user, action: 'playlist.created', targetType: 'playlist', targetId: p.id, targetName: p.name, playlistId: p.id, after: input });
       return p;
+    });
+  }
+
+  /**
+   * Removes a playlist from the working copy, with its entries and remembered import source.
+   * A playlist that was never published simply disappears. A published one is removed from manifest.json and its
+   * file from the repository at the next publication (the Android app then deletes it from devices, as for a
+   * disabled one), and its id is recorded in manifest.json (retiredPlaylistIds) so it is never reused.
+   */
+  deletePlaylist(user: string, id: string) {
+    return this.mutate((s) => {
+      const i = s.manifest.playlists.findIndex((x) => x.id === id);
+      if (i < 0) throw notFound(`Playlist '${id}' not found`);
+      const p = s.manifest.playlists[i];
+      const published = s.baseManifest.playlists.some((b) => b.id === id);
+      const entries = s.docs[id]?.entries.length ?? 0;
+      s.manifest.playlists.splice(i, 1);
+      delete s.docs[id];
+      if (published) s.manifest[RETIRED_IDS_KEY] = [...new Set([...retiredIds(s.manifest), id])];
+      const shared = s.shared ?? s.baseShared;
+      if (shared?.sources[id]) {
+        s.shared ??= structuredClone(s.baseShared ?? emptyShared());
+        delete s.shared.sources[id];
+      }
+      this.audit.record({
+        user,
+        action: 'playlist.deleted',
+        targetType: 'playlist',
+        targetId: id,
+        targetName: p.name,
+        playlistId: id,
+        message: published ? `Deleted with ${entries} entries; removed from the catalog at the next publication` : `Unpublished playlist deleted with ${entries} entries`,
+        before: { name: p.name, type: p.type, url: p.url, entries },
+      });
+      return { id, published, entries };
     });
   }
 

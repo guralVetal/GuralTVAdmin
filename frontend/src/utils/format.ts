@@ -47,6 +47,7 @@ export function actionLabel(action: string): string {
     'playlist.updated': 'Playlist edited',
     'playlist.enabled': 'Playlist enabled',
     'playlist.disabled': 'Playlist disabled',
+    'playlist.deleted': 'Playlist deleted',
     'playlist.imported': 'M3U imported (merge)',
     'playlist.replaced': 'Playlist replaced by import',
     'playlist.replaced-groups': 'Categories replaced by import',

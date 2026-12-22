@@ -29,7 +29,7 @@
 2. Unchanged playlists are emitted byte-for-byte from their original text (no version bump). Changed ones are regenerated; untouched entries keep their original raw lines.
 3. Version/sha rules are a port of `update_manifest.py`; the publish pipeline runs the same validation (`--check` would pass on the resulting commit).
 4. Channel "disabled" state is stored **in the M3U file itself** as comment lines `#GURALTV-DISABLED <line>`. Android and the Python validator ignore `#` lines, so the repository stays the only source of truth for the catalog.
-5. Playlist enable/disable maps to `playlists[].enabled` (Android removes disabled playlists). Playlists are never deleted from the manifest and ids are never reused.
+5. Playlist enable/disable maps to `playlists[].enabled` (Android removes disabled playlists). A deleted playlist leaves the manifest and its file is removed in the same commit; its id goes to `retiredPlaylistIds` in the manifest, so ids are never reused.
 6. Classification (TV vs radio pages) uses a port of `ContentClassifier`; the Android `StableKey` is shown and changes to it are flagged in preview.
 7. Admin-only metadata (category order/type for empty categories, monitoring results, settings, audit log, unpublished draft) lives in `DATA_DIR` as JSON files — operational state, not catalog content.
 

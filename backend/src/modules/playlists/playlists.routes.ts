@@ -143,6 +143,14 @@ export function playlistRoutes(ctx: Ctx, fetcher: typeof fetchText = fetchText) 
     res.json(ctx.catalog.updatePlaylist(user(req), String(req.params.id), { ...b, epgUrl: b.epgUrl === '' ? null : b.epgUrl }));
   });
 
+  /** Deletes a playlist from the working copy; `confirm` must repeat its id. Published with the catalog. */
+  r.delete('/:id', (req, res) => {
+    const id = String(req.params.id);
+    const { confirm } = parse(z.object({ confirm: z.string() }), req.body ?? {});
+    if (confirm !== id) throw badRequest('Deleting a playlist requires confirmation: send its id as "confirm"');
+    res.json(ctx.catalog.deletePlaylist(user(req), id));
+  });
+
   r.post('/:id/reorder', (req, res) => {
     const { uids } = parse(z.object({ uids: z.array(z.string()).max(100000) }), req.body);
     ctx.catalog.reorderPlaylist(user(req), String(req.params.id), uids);
