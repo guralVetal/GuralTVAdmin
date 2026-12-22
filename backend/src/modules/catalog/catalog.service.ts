@@ -11,7 +11,7 @@ import {
   type Manifest,
   type ManifestPlaylist,
 } from '../../lib/manifest.js';
-import { entrySourceTag, SOURCE_ATTR } from '../../lib/sourceTag.js';
+import { entrySourceTag, SOURCE_ATTR, SOURCE_GROUP_ATTR } from '../../lib/sourceTag.js';
 import { JsonStore, Mutex } from '../../lib/store.js';
 import type { CatalogRepoClient, CommitInfo } from '../github/client.js';
 import type { AuditLog } from '../history/audit.js';
@@ -810,6 +810,8 @@ export class CatalogService {
    * with it (guraltv-src), and so are unmarked current entries the source gives unchanged, so the playlist bot
    * updates every channel only from its own source. `entries` are only what the admin picked, so a current entry
    * of another source ('other-source' match) is updated, and taken over by this source, only when picked.
+   * The source category of an entry (guraltv-src-group, set by the import route for a link) is written along with
+   * the mark, and refreshed on entries of this source the import gives unchanged.
    */
   importEntries(
     user: string,
@@ -820,7 +822,15 @@ export class CatalogService {
     opts: { updateUrls?: boolean; sourceTag?: string } = {},
   ) {
     const tag = opts.sourceTag;
-    const withTag = (attrs: Record<string, string>) => (tag ? { ...attrs, [SOURCE_ATTR]: tag } : attrs);
+    // The source category (guraltv-src-group) travels with the source mark: it is the incoming row's, or none.
+    const withTag = (attrs: Record<string, string>, from: Record<string, string>) => {
+      if (!tag) return attrs;
+      const next: Record<string, string> = { ...attrs, [SOURCE_ATTR]: tag };
+      delete next[SOURCE_GROUP_ATTR];
+      const group = from[SOURCE_GROUP_ATTR]?.trim();
+      if (group) next[SOURCE_GROUP_ATTR] = group;
+      return next;
+    };
     const p = this.playlistMeta(playlistId);
     const pType = playlistType(p);
     return this.mutate((s) => {
@@ -840,13 +850,13 @@ export class CatalogService {
       const touched = new Set<string>();
       for (const e of entries) {
         const entry: CatalogEntry = { ...(touch(e) as M3uEntry), uid: 'n' + randomUUID().replace(/-/g, '').slice(0, 15) };
-        entry.attributes = withTag(entry.attributes);
+        entry.attributes = withTag(entry.attributes, e.attributes);
         const dup = this.importMatch(doc, entry, tag);
         if (dup) {
           if (opts.updateUrls && dup.match !== 'url' && !touched.has(dup.entry.uid)) {
             const i = doc.entries.indexOf(dup.entry);
             const cur = dup.entry;
-            const next: CatalogEntry = { ...(touch(cur) as CatalogEntry), attributes: withTag(cur.attributes), url: entry.url.trim(), urlSuffix: entry.urlSuffix, directives: withStreamHeaders(cur.directives, entry.directives) };
+            const next: CatalogEntry = { ...(touch(cur) as CatalogEntry), attributes: withTag(cur.attributes, e.attributes), url: entry.url.trim(), urlSuffix: entry.urlSuffix, directives: withStreamHeaders(cur.directives, entry.directives) };
             doc.entries[i] = next;
             touched.add(cur.uid);
             updated++;
@@ -864,9 +874,13 @@ export class CatalogService {
             });
             continue;
           }
-          if (dup.match === 'url' && tag && !entrySourceTag(dup.entry) && !touched.has(dup.entry.uid)) {
-            // The same channel and stream as the source gives: from now on it belongs to this source.
-            doc.entries[doc.entries.indexOf(dup.entry)] = { ...(touch(dup.entry) as CatalogEntry), attributes: withTag(dup.entry.attributes) };
+          const own = !entrySourceTag(dup.entry) || entrySourceTag(dup.entry) === tag;
+          const marks = withTag(dup.entry.attributes, e.attributes);
+          const remark = marks[SOURCE_ATTR] !== dup.entry.attributes[SOURCE_ATTR] || marks[SOURCE_GROUP_ATTR] !== dup.entry.attributes[SOURCE_GROUP_ATTR];
+          if (dup.match === 'url' && tag && own && remark && !touched.has(dup.entry.uid)) {
+            // The same channel and stream as the source gives: from now on it belongs to this source and to the
+            // source category it is in (re-importing a link also marks the category of channels marked before).
+            doc.entries[doc.entries.indexOf(dup.entry)] = { ...(touch(dup.entry) as CatalogEntry), attributes: marks };
             touched.add(dup.entry.uid);
             tagged++;
           }

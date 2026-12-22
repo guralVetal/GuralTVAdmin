@@ -125,8 +125,8 @@ describe('import from a link', () => {
     const r1 = await api.post('/api/playlists/import', { playlistId: pid, content: fromA, mode: 'merge', selected: [0, 1], updateUrls: true, sourceUrl: A }).expect(200);
     expect(r1.body).toMatchObject({ added: 1, tagged: 1 });
     let text = await draft();
-    expect(text).toContain(`tvg-id="Shared.ua" group-title="Новини" guraltv-src="${tagA}",Shared`);
-    expect(text).toContain(`guraltv-src="${tagA}",Legacy`);
+    expect(text).toContain(`tvg-id="Shared.ua" group-title="Новини" guraltv-src="${tagA}" guraltv-src-group="Новини",Shared`);
+    expect(text).toContain(`guraltv-src="${tagA}" guraltv-src-group="Новини",Legacy`);
 
     // Source B has the same channel with another stream: the preview says it belongs to another source,
     // and it is left alone unless picked.
@@ -141,14 +141,57 @@ describe('import from a link', () => {
     await api.post('/api/playlists/import', { playlistId: pid, content: fromB, mode: 'merge', selected: [1], updateUrls: true, sourceUrl: B }).expect(200);
     text = await draft();
     expect(text).toContain('https://a.example/shared.m3u8');
-    expect(text).toContain(`guraltv-src="${tagB}",Only B`);
+    expect(text).toContain(`guraltv-src="${tagB}" guraltv-src-group="Новини",Only B`);
 
     // Picked explicitly, it is updated and moves to source B.
     const r2 = await api.post('/api/playlists/import', { playlistId: pid, content: fromB, mode: 'merge', selected: [0], updateUrls: true, sourceUrl: B }).expect(200);
     expect(r2.body).toMatchObject({ updated: 1 });
     text = await draft();
     expect(text).toContain('https://b.example/shared.m3u8');
-    expect(text).toContain(`guraltv-src="${tagB}",Shared`);
+    expect(text).toContain(`guraltv-src="${tagB}" guraltv-src-group="Новини",Shared`);
+  });
+
+  it('remembers the source category of channels imported from a link', async () => {
+    const { agent } = await setup();
+    const api = await login(agent);
+    const pid = 'default-tv';
+    const A = 'https://a.example/list.m3u';
+    const tagA = createHash('sha256').update(A).digest('hex').slice(0, 12);
+    const row = (name: string, group: string, url: string) => `#EXTINF:-1 tvg-id="${name}.ua"${group ? ` group-title="${group}"` : ''},${name}\n${url}\n`;
+    const draft = async () =>
+      (await api.get(`/api/playlists/${pid}/export`).buffer(true).parse((res, cb) => {
+        let data = '';
+        res.on('data', (c: Buffer) => (data += c.toString()));
+        res.on('end', () => cb(null, data));
+      }).expect(200)).body as string;
+    const line = (text: string, name: string) => text.split('\n').find((l) => l.endsWith(`,${name}`)) ?? '';
+
+    // A file upload sets no marks; a row without a category gets only the source mark.
+    await api.post('/api/playlists/import', { playlistId: pid, content: '#EXTM3U\n' + row('Legacy', 'Спорт 🏆', 'https://a.example/legacy.m3u8'), mode: 'merge', selected: [0] }).expect(200);
+    expect(line(await draft(), 'Legacy')).not.toMatch(/guraltv-src/);
+
+    const content = '#EXTM3U\n' + row('Sport', 'SPORT 🏆', 'https://a.example/sport.m3u8') + row('Plain', '', 'https://a.example/plain.m3u8') + row('Legacy', 'Спорт 🏆', 'https://a.example/legacy.m3u8');
+    const r = await api.post('/api/playlists/import', { playlistId: pid, content, mode: 'merge', selected: [0, 1, 2], sourceUrl: A }).expect(200);
+    expect(r.body).toMatchObject({ added: 2, tagged: 1 });
+    let text = await draft();
+    expect(line(text, 'Sport')).toContain(`guraltv-src="${tagA}" guraltv-src-group="SPORT 🏆"`);
+    expect(line(text, 'Sport')).toContain('group-title="Спорт"'); // the catalog category is still the fixed one
+    expect(line(text, 'Plain')).toContain(`guraltv-src="${tagA}"`);
+    expect(line(text, 'Plain')).not.toContain('guraltv-src-group');
+    expect(line(text, 'Legacy')).toContain(`guraltv-src="${tagA}" guraltv-src-group="Спорт 🏆"`);
+
+    // The channel moved to another source category: an URL update takes the new category along,
+    // and a re-import that gives it unchanged refreshes a stale category too.
+    const moved = '#EXTM3U\n' + row('Sport', 'SPORT HD', 'https://a.example/sport2.m3u8') + row('Legacy', 'Інше', 'https://a.example/legacy.m3u8');
+    const r2 = await api.post('/api/playlists/import', { playlistId: pid, content: moved, mode: 'merge', selected: [0, 1], updateUrls: true, sourceUrl: A }).expect(200);
+    expect(r2.body).toMatchObject({ updated: 1, tagged: 1 });
+    text = await draft();
+    expect(line(text, 'Sport')).toContain('guraltv-src-group="SPORT HD"');
+    expect(line(text, 'Legacy')).toContain('guraltv-src-group="Інше"');
+
+    // Importing the same thing again changes nothing.
+    const r3 = await api.post('/api/playlists/import', { playlistId: pid, content: moved, mode: 'merge', selected: [0, 1], updateUrls: true, sourceUrl: A }).expect(200);
+    expect(r3.body).toMatchObject({ updated: 0, tagged: 0, skipped: 2 });
   });
 
   it('decodes the charset declared by the server', async () => {

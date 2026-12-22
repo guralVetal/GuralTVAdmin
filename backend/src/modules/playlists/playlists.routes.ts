@@ -10,7 +10,7 @@ import type { PlaylistSource } from '../catalog/shared.js';
 import { withMonitoring } from '../channels/channels.routes.js';
 import { FetchError, fetchText } from '../monitoring/checker.js';
 import { categoryFor } from '../../lib/categories.js';
-import { sourceTag } from '../../lib/sourceTag.js';
+import { attrSafeGroup, SOURCE_GROUP_ATTR, sourceTag } from '../../lib/sourceTag.js';
 import { fetchStations, normaliseRbOptions, RadioBrowserError, radioBrowserOptions, stationsToM3u } from '../../lib/radioBrowser.js';
 
 const MAX_IMPORT_BYTES = 20 * 1024 * 1024;
@@ -306,8 +306,19 @@ export function playlistRoutes(ctx: Ctx, fetcher: typeof fetchText = fetchText) 
     // `groups` are the source's own categories: only entries from them are imported.
     const sourcePicked = b.groups ? new Set(b.groups) : null;
     const inPicked = (i: number) => !sourcePicked || sourcePicked.has(entries[i].sourceGroup);
+    // From a link, each entry remembers the source category it came from, so the playlist bot updates it only from there.
+    const fromLink = !!b.sourceUrl && !b.radioBrowser;
+    const withSourceGroup = (e: (typeof doc.entries)[number], i: number) => {
+      const attrs = { ...e.attributes };
+      delete attrs[SOURCE_GROUP_ATTR];
+      const g = attrSafeGroup(entries[i].sourceGroup);
+      if (g) attrs[SOURCE_GROUP_ATTR] = g;
+      return { ...e, attributes: attrs };
+    };
     const picked = doc.entries
-      .filter((_, i) => wanted.has(i) && entries[i].valid && inPicked(i))
+      .map((e, i) => ({ e, i }))
+      .filter(({ i }) => wanted.has(i) && entries[i].valid && inPicked(i))
+      .map(({ e, i }) => (fromLink ? withSourceGroup(e, i) : e))
       .map((e) => (b.group ? applyFields({ ...e, uid: '' } as CatalogEntry, { group: b.group }) : e));
     if (!picked.length) throw badRequest('No valid entries selected');
     // Replacing works on catalog categories: the ones the picked source categories map to,

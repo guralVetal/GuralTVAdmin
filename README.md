@@ -282,7 +282,9 @@ On import:
 - a channel marked with **another** source is shown as **other source** in the review step and is not pre-selected. If you select it, its URL is updated and it moves to the new source;
 - importing from a file sets no mark and does not compare sources.
 
-Channels without the attribute (added by hand, from a file, or imported before it existed) are updated by the bot from the playlist's current source, as before. A changed link (for example, a new token in the URL) counts as a new source: to move the old channels to it, select them (*other source*) in the import wizard.
+A channel imported from a link also remembers the source's own category it came from, in the attribute `guraltv-src-group` (the catalog replaces `group-title` with one of its fixed categories, so the source's category is lost otherwise). The bot looks a channel up only in that category of the source, so a namesake in another category (a VPN-only, test or foreign one) cannot replace its stream. If the category disappears from the source (renamed, removed), the channel is not updated and the bot's report says so: import it again from the new category. The attribute is not written for a source row without a category, for Radio Browser (stations are matched by `rb-uuid`) or for a file. An URL update and a re-import that gives the channel unchanged refresh it.
+
+Channels without the attribute (added by hand, from a file, or imported before it existed) are updated by the bot from the playlist's current source, but only from the categories remembered with that source (all of them when every category was picked). A changed link (for example, a new token in the URL) counts as a new source: to move the old channels to it, select them (*other source*) in the import wizard.
 
 ### Radio Browser
 
