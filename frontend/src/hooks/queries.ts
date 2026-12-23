@@ -35,7 +35,7 @@ export function useEntries(kind: ContentType, params: Record<string, unknown>, l
     queryKey: ['entries', kind, params],
     queryFn: async () => (await api.get<Paged<Entry>>(entryBase(kind), { params })).data,
     placeholderData: keepPreviousData,
-    refetchInterval: live ? 2000 : false,
+    refetchInterval: live ? 2000 : 60_000, // otherwise only to pick up new results of the bot
   });
 }
 
@@ -85,7 +85,7 @@ export function useDashboard() {
 export function useMonitoringJob() {
   return useQuery({
     queryKey: ['monitoring', 'job'],
-    queryFn: async () => (await api.get<{ job: Job | null; nextRunAt: string | null; settings: MonitoringSettings }>('/monitoring/job')).data,
+    queryFn: async () => (await api.get<{ job: Job | null; nextRunAt: string | null; settings: MonitoringSettings; bot: { checkedAt: string | null; error: string | null } }>('/monitoring/job')).data,
     refetchInterval: (q) => (q.state.data?.job?.status === 'running' ? 1500 : 15_000),
   });
 }
@@ -95,7 +95,7 @@ export function useMonitoringResults(params: Record<string, unknown>, running: b
     queryKey: ['monitoring', 'results', params],
     queryFn: async () => (await api.get<Paged<Entry> & { stats: StreamStats; autoDisabled: number; duplicateGroups?: number; job: Job | null }>('/monitoring/results', { params })).data,
     placeholderData: keepPreviousData,
-    refetchInterval: running ? 2000 : false,
+    refetchInterval: running ? 2000 : 60_000,
   });
 }
 

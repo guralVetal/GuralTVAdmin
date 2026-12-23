@@ -6,6 +6,7 @@ import type { CatalogService } from '../catalog/catalog.service.js';
 import type { EntryView } from '../catalog/model.js';
 import type { Notifications } from '../notifications/notifications.js';
 import type { SettingsService } from '../settings/settings.service.js';
+import type { BotStatusService } from './botStatus.js';
 import { checkStream, type CheckResult, type StreamStatus } from './checker.js';
 
 export interface StoredResult extends CheckResult {
@@ -13,6 +14,11 @@ export interface StoredResult extends CheckResult {
   checkedAt: string;
   lastOnlineAt: string | null;
   consecutiveFailures: number;
+}
+
+/** The latest known check of a stream: made by this admin, or by the daily check of the bot. */
+export interface LatestResult extends StoredResult {
+  checkedBy: 'admin' | 'bot';
 }
 
 export interface Job {
@@ -56,6 +62,7 @@ export class MonitoringService {
     private readonly notifications: Notifications,
     private readonly allowPrivate: boolean,
     private readonly checker: Checker = checkStream,
+    private readonly bot: Pick<BotStatusService, 'get'> | null = null,
   ) {
     this.results = new JsonStore<Record<string, StoredResult>>(dataDir, 'monitoring.json', () => ({}));
     settings.onChange(() => this.schedule());
@@ -98,12 +105,32 @@ export class MonitoringService {
 
   // ---------------------------------------------------------------- data
 
-  result(url: string): (StoredResult & { status: StreamStatus }) | null {
-    if (this.inFlight.has(url)) {
-      const r = this.results.get()[url];
-      return r ? { ...r, status: 'checking' } : ({ url, status: 'checking' } as StoredResult);
+  result(url: string): LatestResult | null {
+    const r = this.latest(url);
+    if (!this.inFlight.has(url)) return r;
+    return r ? { ...r, status: 'checking' } : ({ url, status: 'checking' } as LatestResult);
+  }
+
+  /** The newer of this admin's own check and the bot's one. */
+  private latest(url: string): LatestResult | null {
+    const own = this.results.get()[url];
+    const bot = this.bot?.get(url);
+    const lastOnlineAt = [own?.lastOnlineAt, bot?.lastOnlineAt].filter((d) => !!d).sort().at(-1) ?? null;
+    if (bot && (!own || bot.checkedAt > own.checkedAt)) {
+      const failed = bot.status !== 'online' && bot.status !== 'unknown';
+      return {
+        ...bot,
+        url,
+        lastOnlineAt,
+        responseTimeMs: null,
+        method: null,
+        finalUrl: null,
+        contentType: null,
+        consecutiveFailures: failed ? (own?.consecutiveFailures ?? 0) + 1 : 0,
+        checkedBy: 'bot',
+      };
     }
-    return this.results.get()[url] ?? null;
+    return own ? { ...own, lastOnlineAt, checkedBy: 'admin' } : null;
   }
 
   status(url: string): StreamStatus {

@@ -76,6 +76,12 @@ export function importKey(entry: M3uEntry): string {
   return `${normalizeName(entry.name)}\u0000${tag}`;
 }
 
+/** importKey as stored in admin/import-rejected.json ("name|tag"); null for an entry with neither a usable name nor a tag. */
+export function rejectionKey(entry: M3uEntry): string | null {
+  const key = importKey(entry).replace('\u0000', '|');
+  return key === '|' ? null : key;
+}
+
 /** Suggests an iptv-org style tvg-id ("ChannelName.ua") for a new entry. */
 export function suggestTvgId(name: string, country?: string | null): string {
   const base = transliterate(name)

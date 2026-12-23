@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { classify, importKey, stableKey, type ContentType } from '../../lib/classify.js';
+import { classify, importKey, rejectionKey, stableKey, type ContentType } from '../../lib/classify.js';
 import { AppError, badRequest, conflict, notFound } from '../../lib/errors.js';
 import { logger } from '../../lib/logger.js';
 import { entryGroup, generateM3u, parseM3u, touch, type M3uEntry } from '../../lib/m3u.js';
@@ -13,7 +13,7 @@ import {
   type Manifest,
   type ManifestPlaylist,
 } from '../../lib/manifest.js';
-import { entrySourceTag, SOURCE_ATTR, SOURCE_GROUP_ATTR } from '../../lib/sourceTag.js';
+import { entrySourceTag, SOURCE_ATTR, SOURCE_GROUP_ATTR, sourceTag } from '../../lib/sourceTag.js';
 import { JsonStore, Mutex } from '../../lib/store.js';
 import type { CatalogRepoClient, CommitInfo } from '../github/client.js';
 import type { AuditLog } from '../history/audit.js';
@@ -36,6 +36,7 @@ import {
   emptyShared,
   mergeShared,
   parseShared,
+  setRejected,
   readLegacyShared,
   retireLegacyShared,
   serializeShared,
@@ -275,6 +276,27 @@ export class CatalogService {
         after: report,
       });
       return { changed: true, report };
+    });
+  }
+
+  /**
+   * Automatic refresh: follows the remote only when there are no local changes, including ones made
+   * while the new state was being downloaded.
+   */
+  async refreshIfClean(user: string): Promise<{ changed: boolean }> {
+    return this.mutex.run(async () => {
+      const current = this.store.get();
+      if (!current?.shared) return { changed: false }; // the first load is ensureLoaded()'s job
+      if (this.buildOutput(current).changed) return { changed: false };
+      const head = await this.client.getHead();
+      this.headCache = { info: head, at: Date.now() };
+      if (current.baseSha === head.sha) return { changed: false };
+      const next = await this.snapshot(head, current);
+      // Every save stores a new object: a different one means the working copy changed meanwhile.
+      if (this.store.get() !== current) return { changed: false };
+      this.saveSnapshot(next);
+      this.audit.record({ user, action: 'catalog.refreshed', targetType: 'catalog', status: 'info', message: `Now at ${head.sha.slice(0, 7)}` });
+      return { changed: true };
     });
   }
 
@@ -638,11 +660,21 @@ export class CatalogService {
     });
   }
 
+  /**
+   * The deleted channel is remembered as rejected for the source it came from (an unmarked one: for the playlist's
+   * current source), so the next import from there does not pre-select it again.
+   */
   deleteEntry(user: string, uid: string) {
     const { p, index, entry } = this.locate(uid);
     const kind = classify(entry, playlistType(p));
     this.mutate((s) => {
       s.docs[p.id].entries.splice(index, 1);
+      const source = (s.shared ?? s.baseShared)?.sources[p.id];
+      const tag = entrySourceTag(entry) || (source ? sourceTag(source) : '');
+      const key = rejectionKey(entry);
+      if (!tag || !key) return;
+      s.shared ??= structuredClone(s.baseShared ?? emptyShared());
+      setRejected(s.shared, p.id, tag, key, 'removed');
     });
     this.audit.record({
       user,
@@ -812,9 +844,10 @@ export class CatalogService {
       delete s.docs[id];
       if (published) s.manifest[RETIRED_IDS_KEY] = [...new Set([...retiredIds(s.manifest), id])];
       const shared = s.shared ?? s.baseShared;
-      if (shared?.sources[id]) {
+      if (shared?.sources[id] || shared?.rejected?.[id]) {
         s.shared ??= structuredClone(s.baseShared ?? emptyShared());
         delete s.shared.sources[id];
+        delete s.shared.rejected?.[id];
       }
       this.audit.record({
         user,

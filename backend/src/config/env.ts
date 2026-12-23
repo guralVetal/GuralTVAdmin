@@ -23,6 +23,8 @@ const schema = z.object({
   GITHUB_OWNER: z.string().min(1).default('guralVetal'),
   GITHUB_REPOSITORY: z.string().min(1).default('iptv-playlists'),
   GITHUB_BRANCH: z.string().min(1).default('main'),
+  /** Branch where the stream-check bot publishes its results; 'none' = do not read them. */
+  GITHUB_STATUS_BRANCH: z.string().min(1).default('status'),
   GITHUB_TOKEN: z.string().optional(),
   GITHUB_TOKEN_FILE: z.string().optional(),
   GITHUB_COMMITTER_NAME: z.string().optional(),
@@ -77,6 +79,7 @@ export function loadConfig(rawEnv: NodeJS.ProcessEnv = process.env) {
       owner: e.GITHUB_OWNER,
       repo: e.GITHUB_REPOSITORY,
       branch: e.GITHUB_BRANCH,
+      statusBranch: e.GITHUB_STATUS_BRANCH === 'none' ? null : e.GITHUB_STATUS_BRANCH,
       token: readSecret(e.GITHUB_TOKEN, e.GITHUB_TOKEN_FILE),
       committer:
         e.GITHUB_COMMITTER_NAME && e.GITHUB_COMMITTER_EMAIL

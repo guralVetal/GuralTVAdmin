@@ -1,12 +1,12 @@
 import express, { Router } from 'express';
 import { z } from 'zod';
-import { classify, importKey, stableKey } from '../../lib/classify.js';
+import { classify, importKey, rejectionKey, stableKey } from '../../lib/classify.js';
 import { badRequest } from '../../lib/errors.js';
 import { CATALOG_STREAM_SCHEMES, entryGroup, entryLogo, parseM3u, urlScheme } from '../../lib/m3u.js';
 import type { Ctx } from '../../context.js';
 import { h, parse, user } from '../../middleware/http.js';
 import { applyFields, playlistType, vlcOpt, type CatalogEntry } from '../catalog/model.js';
-import type { PlaylistSource } from '../catalog/shared.js';
+import { clearRejected, setRejected, type PlaylistSource } from '../catalog/shared.js';
 import { withMonitoring } from '../channels/channels.routes.js';
 import { FetchError, fetchText } from '../monitoring/checker.js';
 import { categoryFor } from '../../lib/categories.js';
@@ -194,6 +194,7 @@ export function playlistRoutes(ctx: Ctx, fetcher: typeof fetchText = fetchText) 
       const base = keepRadio ? { ...e, attributes: { ...e.attributes, radio: 'true' } } : e;
       return applyFields({ ...base, uid: '' } as CatalogEntry, { group });
     });
+    const rejectedBefore = (tag && ctx.catalog.sharedData().rejected?.[playlistId]?.[tag]) || {};
     // A repeated row is one with the same name and tag (tvg-id) as an earlier row of the file.
     const seenKeys = new Map<string, number>();
     // App identity (tvg-id, else name) of rows that would be added as new: two of them must not share one.
@@ -236,6 +237,8 @@ export function playlistRoutes(ctx: Ctx, fetcher: typeof fetchText = fetchText) 
         conflict: conflict ? { uid: conflict.entry.uid, name: conflict.entry.name, match: conflict.match, url: conflict.entry.url } : null,
         // A new row with the same app identity as an earlier new row of the file (other name, same tvg-id).
         identityInFile,
+        // A new row the admin turned down before (deleted or unticked) for this source: not pre-selected.
+        rejected: (!dup && rejectedBefore[rejectionKey(e) ?? '']) || null,
       };
     });
     return { doc, entries, meta };
@@ -348,6 +351,16 @@ export function playlistRoutes(ctx: Ctx, fetcher: typeof fetchText = fetchText) 
           ...(b.groups && knownGroups.some((g) => !b.groups!.includes(g)) ? { groups: [...new Set(b.groups)] } : {}),
           knownGroups,
         };
+        // New channels offered pre-selected but unticked are not offered pre-selected again; picked ones are forgiven.
+        const offered = entries.filter((e) => inPicked(e.index) && e.valid && !e.duplicateOf && e.duplicateInFile === null && e.identityInFile === null && e.conflict?.match !== 'identity' && !e.rejected);
+        for (const e of offered) {
+          const key = rejectionKey(doc.entries[e.index]);
+          if (key && !wanted.has(e.index)) setRejected(d, b.playlistId, tag!, key, 'unselected');
+        }
+        for (const e of entries) {
+          const key = rejectionKey(doc.entries[e.index]);
+          if (key && wanted.has(e.index) && e.valid && inPicked(e.index)) clearRejected(d, b.playlistId, tag!, key);
+        }
       });
     }
     res.json(result);

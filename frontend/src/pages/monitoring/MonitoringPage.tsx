@@ -11,7 +11,7 @@ import { entryBase, useAction, useCategories, useInvalidateCatalog, useMonitorin
 import { api, errorMessage } from '../../services/api';
 import { PlayButton } from '../../player/PlayButton';
 import type { Entry } from '../../types';
-import { fmtAgo, fmtDate, truncate } from '../../utils/format';
+import { fmtAgo, fmtCheckedBy, fmtDate, truncate } from '../../utils/format';
 
 const STAT_ICONS = { online: CheckCircle2, offline: XCircle, timeout: Clock, error: AlertTriangle, unknown: CircleHelp } as const;
 
@@ -209,7 +209,7 @@ export function MonitoringPage() {
           return (
             <StatCard
               key={k}
-              label={k === 'unknown' ? 'Not checked' : k[0].toUpperCase() + k.slice(1)}
+              label={k === 'unknown' ? 'Unknown' : k[0].toUpperCase() + k.slice(1)}
               value={s?.[k] ?? '—'}
               icon={<Icon size={22} />}
               accent={k === 'online' ? 'green' : k === 'offline' ? 'red' : k === 'unknown' ? 'slate' : 'amber'}
@@ -239,6 +239,13 @@ export function MonitoringPage() {
         <Typography.Paragraph type="secondary" className="small">
           Last job: {job.kind}, {job.status} {fmtAgo(job.finishedAt)} — {job.counts.online ?? 0} online, {(job.counts.offline ?? 0) + (job.counts.timeout ?? 0) + (job.counts.error ?? 0)} with problems.
           {jobData?.settings.enabled ? ` Automatic checks every ${jobData.settings.intervalMinutes} min.` : ' Automatic checks are off.'}
+        </Typography.Paragraph>
+      )}
+
+      {jobData?.bot && (jobData.bot.checkedAt || jobData.bot.error) && (
+        <Typography.Paragraph type="secondary" className="small">
+          {jobData.bot.checkedAt && <Tooltip title={fmtDate(jobData.bot.checkedAt)}><span>Last bot check: {fmtAgo(jobData.bot.checkedAt)}. </span></Tooltip>}
+          {jobData.bot.error && <Typography.Text type="warning">Could not read the latest bot results: {jobData.bot.error}</Typography.Text>}
         </Typography.Paragraph>
       )}
 
@@ -329,7 +336,7 @@ export function MonitoringPage() {
               width: 96,
               render: (_, e) => (e.monitoring.responseTimeMs != null ? <span className={e.monitoring.responseTimeMs > 3000 ? 'warn-text' : ''}>{e.monitoring.responseTimeMs} ms</span> : <span className="muted">—</span>),
             },
-            { title: 'Last checked', width: 140, render: (_, e) => <Tooltip title={fmtDate(e.monitoring.checkedAt)}><span className="small">{fmtAgo(e.monitoring.checkedAt)}</span></Tooltip> },
+            { title: 'Last checked', width: 140, render: (_, e) => <Tooltip title={fmtDate(e.monitoring.checkedAt)}><span className="small">{fmtAgo(e.monitoring.checkedAt)}{e.monitoring.checkedAt && <div className="muted">{fmtCheckedBy(e.monitoring.checkedBy)}</div>}</span></Tooltip> },
             { title: 'Last success', width: 140, render: (_, e) => <Tooltip title={fmtDate(e.monitoring.lastOnlineAt)}><span className="small">{fmtAgo(e.monitoring.lastOnlineAt)}</span></Tooltip> },
             {
               title: '',

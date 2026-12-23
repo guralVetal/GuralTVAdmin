@@ -55,7 +55,7 @@ export function monitoringRoutes(ctx: Ctx) {
   });
 
   r.get('/job', (_req, res) => {
-    res.json({ job: ctx.monitoring.currentJob(), nextRunAt: ctx.monitoring.nextRunAt(), settings: ctx.settings.get().monitoring });
+    res.json({ job: ctx.monitoring.currentJob(), nextRunAt: ctx.monitoring.nextRunAt(), settings: ctx.settings.get().monitoring, bot: ctx.botStatus.info() });
   });
 
   r.get('/results', (req, res) => {

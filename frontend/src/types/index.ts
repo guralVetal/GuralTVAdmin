@@ -22,6 +22,8 @@ export interface MonitoringInfo {
   checkedAt: string | null;
   lastOnlineAt: string | null;
   error: string | null;
+  /** Who made the latest check: this admin or the daily check of the bot. */
+  checkedBy: 'admin' | 'bot' | null;
 }
 
 export interface Entry {
@@ -350,6 +352,8 @@ export interface ImportPreviewEntry {
   conflict: { uid: string; name: string; match: 'url' | 'identity'; url: string } | null;
   /** A new row with the same app identity as this earlier new row of the file (publishing rejects both together). */
   identityInFile: number | null;
+  /** A new row turned down before for this playlist and source (deleted or unticked): not pre-selected. */
+  rejected: 'removed' | 'unselected' | null;
 }
 
 export interface ImportPreview {

@@ -3,7 +3,7 @@ import { ExternalLink, Pencil, Activity } from 'lucide-react';
 import { PlayButton } from '../player/PlayButton';
 import { useEntry, useEntryActions } from '../hooks/queries';
 import type { ContentType, Entry } from '../types';
-import { fmtAgo, fmtDate } from '../utils/format';
+import { fmtAgo, fmtCheckedBy, fmtDate } from '../utils/format';
 import { ChannelLogo } from './ChannelLogo';
 import { EntryStateTag } from './EntryStateTag';
 import { StatusTag } from './StatusTag';
@@ -59,7 +59,7 @@ export function EntryDetailsDrawer({ kind, uid, onClose, onEdit }: { kind: Conte
               <Descriptions.Item label="HTTP">{m?.httpCode ?? '—'}</Descriptions.Item>
               <Descriptions.Item label="Response">{m?.responseTimeMs != null ? `${m.responseTimeMs} ms` : '—'}</Descriptions.Item>
               <Descriptions.Item label="Method">{m?.method ?? '—'}</Descriptions.Item>
-              <Descriptions.Item label="Last checked">{fmtDate(m?.checkedAt)}</Descriptions.Item>
+              <Descriptions.Item label="Last checked">{fmtDate(m?.checkedAt)} {m?.checkedAt && <span className="muted small">{fmtCheckedBy(m.checkedBy)}</span>}</Descriptions.Item>
               <Descriptions.Item label="Last online">{fmtAgo(m?.lastOnlineAt)}</Descriptions.Item>
               {m?.contentType && <Descriptions.Item label="Content type" span={2}>{m.contentType}</Descriptions.Item>}
               {m?.error && <Descriptions.Item label="Error" span={2}>{m.error}</Descriptions.Item>}

@@ -18,12 +18,16 @@ const server = app.listen(config.port, () => {
   logger.info('GuralTV Admin backend listening', { port: config.port, repo: client.repoUrl, branch: config.github.branch });
 });
 
-ctx.catalog.ensureLoaded().catch((e) => logger.warn('initial catalog load failed', { error: (e as Error).message }));
+ctx.catalog
+  .ensureLoaded()
+  .catch((e) => logger.warn('initial catalog load failed', { error: (e as Error).message }))
+  .finally(() => ctx.botStatus.start());
 ctx.monitoring.start();
 
 function shutdown(signal: string) {
   logger.info('shutting down', { signal });
   ctx.monitoring.stop();
+  ctx.botStatus.stop();
   server.close(() => process.exit(0));
   setTimeout(() => process.exit(0), 5000).unref();
 }

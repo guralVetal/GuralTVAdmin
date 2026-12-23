@@ -7,6 +7,7 @@ import { PlayIcon, playLabel } from '../../player/PlayButton';
 import { canPlayInBrowser, usePlayer } from '../../player/PlayerProvider';
 import { api, errorMessage } from '../../services/api';
 import type { ImportPreview, ImportPreviewEntry, PlaylistOverview, RadioBrowserOptions, StreamStatus } from '../../types';
+import { initialSelection, isFresh, isRejected, isUrlUpdate, rememberChoices, type Choices } from '../../utils/importSelection';
 
 const MAX_SIZE = 20 * 1024 * 1024;
 
@@ -36,10 +37,6 @@ type Mode = 'merge' | 'replace-groups' | 'replace';
 
 /** '' stands for entries without a category, both here and in the API. */
 const catLabel = (key: string) => key || '(no category)';
-/** No current channel with the same name and tag (tvg-id): imported as a new channel. */
-const isFresh = (e: ImportPreviewEntry) => e.valid && !e.duplicateOf && e.duplicateInFile === null;
-/** Same channel (name + tag) as a current entry but with another stream URL: importing it updates that URL. */
-const isUrlUpdate = (e: ImportPreviewEntry) => e.valid && e.duplicateOf?.match === 'identity' && e.duplicateInFile === null;
 /** Same channel, but the current entry came from another source link: not pre-selected; picking it moves it to this source. */
 const isOtherSource = (e: ImportPreviewEntry) => e.valid && e.duplicateOf?.match === 'other-source' && e.duplicateInFile === null;
 type ImportResult = { added: number; updated: number; skipped: number; removed: number; tagged?: number };
@@ -66,6 +63,7 @@ interface CategoryRow {
   targets: string[];
   total: number;
   fresh: number;
+  rejected: number;
   updates: number;
   duplicates: number;
   invalid: number;
@@ -97,6 +95,10 @@ export function ImportWizard({
   const [rb, setRb] = useState<RadioBrowserOptions>(RB_DEFAULTS.ua);
   const [preview, setPreview] = useState<ImportPreview | null>(null);
   const [selected, setSelected] = useState<number[]>([]);
+  /** Ticks made on the review step, so going back to the categories does not reset them. */
+  const choices = useRef<Choices>(new Map());
+  /** What the current preview was made from: parsing the same content again keeps the choices. */
+  const analysed = useRef<{ file: Loaded; playlistId?: string } | null>(null);
   const [groups, setGroups] = useState<string[]>([]);
   const [catSearch, setCatSearch] = useState('');
   const [mode, setMode] = useState<Mode>('merge');
@@ -150,12 +152,13 @@ export function ImportWizard({
     const map = new Map<string, CategoryRow>();
     for (const e of preview.entries) {
       const key = e.sourceGroup;
-      const c = map.get(key) ?? { key, targets: [], total: 0, fresh: 0, updates: 0, duplicates: 0, invalid: 0, isNew: !!remembered?.knownGroups && !remembered.knownGroups.includes(key) };
+      const c = map.get(key) ?? { key, targets: [], total: 0, fresh: 0, rejected: 0, updates: 0, duplicates: 0, invalid: 0, isNew: !!remembered?.knownGroups && !remembered.knownGroups.includes(key) };
       c.total++;
       if (!c.targets.includes(e.group ?? '')) c.targets.push(e.group ?? '');
       if (!e.valid) c.invalid++;
       else if (isUrlUpdate(e)) c.updates++;
       else if (e.duplicateOf || e.duplicateInFile !== null) c.duplicates++;
+      else if (isRejected(e)) c.rejected++;
       else c.fresh++;
       map.set(key, c);
     }
@@ -286,6 +289,8 @@ export function ImportWizard({
     setFetching(false);
     setPreview(null);
     setSelected([]);
+    choices.current = new Map();
+    analysed.current = null;
     setGroups([]);
     setCatSearch('');
     setMode('merge');
@@ -313,6 +318,13 @@ export function ImportWizard({
       const { data } = await api.post<ImportPreview>('/playlists/import/preview', { playlistId, content: f.content, filename: f.name, sourceUrl: f.sourceUrl, radioBrowser: f.rb });
       clearStreams();
       setPreview(data);
+      const unchanged = analysed.current?.file === f && analysed.current.playlistId === playlistId;
+      analysed.current = { file: f, playlistId };
+      if (unchanged) {
+        setStep(1);
+        return;
+      }
+      choices.current = new Map();
       // Pre-select what was picked last time from this link; otherwise every category.
       const keys = [...new Set(data.entries.map((e) => e.sourceGroup))];
       const saved = savedSource && savedKey(savedSource) === loadedKey(f) ? savedSource.groups : undefined;
@@ -326,10 +338,13 @@ export function ImportWizard({
   };
 
   const toReview = () => {
-    // New entries and URL updates of channels already in the playlist are pre-selected; real duplicates are not,
-    // nor new entries that would take the app identity of another channel (publishing would reject them).
-    setSelected(shownEntries.filter((e) => (isFresh(e) && e.conflict?.match !== 'identity' && e.identityInFile === null) || isUrlUpdate(e)).map((e) => e.index));
+    setSelected(initialSelection(shownEntries, choices.current));
     setStep(2);
+  };
+
+  const backToCategories = () => {
+    choices.current = rememberChoices(choices.current, shownEntries, selected);
+    setStep(1);
   };
 
   const confirm = async () => {
@@ -357,6 +372,7 @@ export function ImportWizard({
     },
     { title: 'Entries', dataIndex: 'total', width: 90, align: 'right' as const },
     { title: 'To add', dataIndex: 'fresh', width: 90, align: 'right' as const, render: (v: number) => (v ? <b>{v}</b> : <span className="muted">0</span>) },
+    { title: <Tooltip title="Deleted from this playlist or unticked at an earlier import from this source: not selected by default">Rejected</Tooltip>, dataIndex: 'rejected', width: 90, align: 'right' as const, render: (v: number) => (v ? v : <span className="muted">0</span>) },
     { title: 'URL updates', dataIndex: 'updates', width: 110, align: 'right' as const, render: (v: number) => (v ? <b>{v}</b> : <span className="muted">0</span>) },
     { title: 'Duplicates', dataIndex: 'duplicates', width: 100, align: 'right' as const, render: (v: number) => (v ? v : <span className="muted">0</span>) },
     { title: 'Invalid', dataIndex: 'invalid', width: 80, align: 'right' as const, render: (v: number) => (v ? <Typography.Text type="danger">{v}</Typography.Text> : <span className="muted">0</span>) },
@@ -408,7 +424,12 @@ export function ImportWizard({
           )}
           {e.conflict?.match === 'url' && <Tooltip title={`New by name and tag, but "${e.conflict.name}" already uses this stream URL`}><Tag color="warning">same URL</Tag></Tooltip>}
           {e.issues.filter((i) => !i.startsWith('URL')).map((i) => <Tag key={i}>{i}</Tag>)}
-          {isFresh(e) && !e.conflict && e.identityInFile === null && !e.issues.length && <Tag color="success">new</Tag>}
+          {isRejected(e) && (
+            <Tooltip title={`${e.rejected === 'removed' ? 'You deleted this channel from the playlist' : 'You unticked this channel at an earlier import from this source'}. Not selected by default; select it to import it again.`}>
+              <Tag>rejected earlier</Tag>
+            </Tooltip>
+          )}
+          {isFresh(e) && !e.rejected && !e.conflict && e.identityInFile === null && !e.issues.length && <Tag color="success">new</Tag>}
         </Space>
       ),
     },
@@ -616,6 +637,7 @@ export function ImportWizard({
             <Tag color="success">{shownEntries.filter((e) => e.valid).length} valid</Tag>
             {shownEntries.some(isUrlUpdate) && <Tag color="processing">{shownEntries.filter(isUrlUpdate).length} URL changes</Tag>}
             <Tag color="warning">{shownEntries.filter((e) => (e.duplicateOf || e.duplicateInFile !== null) && !isUrlUpdate(e)).length} duplicates</Tag>
+            {shownEntries.some(isRejected) && <Tag>{shownEntries.filter(isRejected).length} rejected earlier</Tag>}
             <Tag color={preview.summary.errors ? 'error' : 'default'}>{preview.summary.errors} parse errors</Tag>
             {!preview.hasHeader && <Tag color="warning">no #EXTM3U header</Tag>}
           </Space>
@@ -669,7 +691,7 @@ export function ImportWizard({
             rowSelection={{ selectedRowKeys: selected, onChange: (k) => setSelected(k as number[]), getCheckboxProps: (e) => ({ disabled: !e.valid }) }}
           />
           <Space style={{ justifyContent: 'space-between', width: '100%', marginTop: 12 }}>
-            <Button onClick={() => setStep(1)}>Back</Button>
+            <Button onClick={backToCategories}>Back</Button>
             <Space>
               <span className="muted small">{selected.length} selected</span>
               <Button type="primary" disabled={!selected.length} onClick={() => setStep(3)}>Continue</Button>

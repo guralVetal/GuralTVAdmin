@@ -20,6 +20,8 @@ export class FakeGitHub implements CatalogRepoClient {
   branch = 'main';
   commits = new Map<string, Commit>();
   head: string;
+  /** Other branches: name → commit. */
+  branches = new Map<string, string>();
   failNextCommit: Error | null = null;
 
   constructor(files: Record<string, string>) {
@@ -49,6 +51,17 @@ export class FakeGitHub implements CatalogRepoClient {
 
   async getHead() {
     return this.info(this.commits.get(this.head)!);
+  }
+
+  async branchHead(branch: string) {
+    return this.branches.get(branch) ?? null;
+  }
+
+  /** Replaces a side branch with one parentless commit, the way the bot publishes its results. */
+  pushBranch(branch: string, files: Record<string, string>) {
+    const sha = nextSha();
+    this.commits.set(sha, { sha, parent: null, files, message: 'Status', date: new Date().toISOString() });
+    this.branches.set(branch, sha);
   }
 
   async readFiles(ref: string, paths: string[]) {

@@ -31,9 +31,29 @@ export interface PlaylistSource {
   knownGroups?: string[];
 }
 
+/** Why an import does not pre-select a channel: deleted from the playlist, or unticked in the import wizard. */
+export type RejectReason = 'removed' | 'unselected';
+
+/** Channels the admin turned down: playlist id → sourceTag() of the source → rejectionKey() → why. */
+export type RejectedChannels = Record<string, Record<string, Record<string, RejectReason>>>;
+
 export interface SharedData {
   categories: CategoryRecord[];
   sources: Record<string, PlaylistSource>;
+  /** Absent in working copies saved before it existed. */
+  rejected?: RejectedChannels;
+}
+
+export function setRejected(d: SharedData, playlistId: string, tag: string, key: string, reason: RejectReason) {
+  (((d.rejected ??= {})[playlistId] ??= {})[tag] ??= {})[key] = reason;
+}
+
+export function clearRejected(d: SharedData, playlistId: string, tag: string, key: string) {
+  const ofPlaylist = d.rejected?.[playlistId];
+  if (!ofPlaylist?.[tag]) return;
+  delete ofPlaylist[tag][key];
+  if (!Object.keys(ofPlaylist[tag]).length) delete ofPlaylist[tag];
+  if (!Object.keys(ofPlaylist).length) delete d.rejected![playlistId];
 }
 
 export type SharedKey = keyof SharedData;
@@ -42,15 +62,17 @@ export type SharedKey = keyof SharedData;
 export const SHARED_FILES: Record<SharedKey, string> = {
   categories: 'admin/categories.json',
   sources: 'admin/playlist-sources.json',
+  rejected: 'admin/import-rejected.json',
 };
 
 /** Files the first versions kept in DATA_DIR; migrated into the working copy once. */
-const LEGACY_FILES: Record<SharedKey, string> = {
+const LEGACY_FILES: Partial<Record<SharedKey, string>> = {
   categories: 'categories.json',
   sources: 'playlist-sources.json',
 };
 
 const KEYS = Object.keys(SHARED_FILES) as SharedKey[];
+const LEGACY_KEYS = Object.keys(LEGACY_FILES) as SharedKey[];
 
 export const emptyShared = (): SharedData => ({ categories: [], sources: {} });
 
@@ -74,11 +96,11 @@ const sortCategories = (list: CategoryRecord[]) =>
   [...list].sort((a, b) => a.type.localeCompare(b.type) || a.order - b.order || a.name.localeCompare(b.name));
 
 export function serializeShared(key: SharedKey, data: SharedData): string {
-  const value = key === 'categories' ? sortCategories(data.categories) : data.sources;
+  const value = key === 'categories' ? sortCategories(data.categories) : (data[key] ?? {});
   return JSON.stringify(canon(value), null, 2) + '\n';
 }
 
-function parseOne(key: SharedKey, text: string | null): SharedData[SharedKey] {
+function parseOne(key: 'categories' | 'sources', text: string | null): SharedData[SharedKey] {
   if (text == null) return key === 'categories' ? [] : {};
   try {
     const v = JSON.parse(text) as unknown;
@@ -99,10 +121,30 @@ function parseOne(key: SharedKey, text: string | null): SharedData[SharedKey] {
   }
 }
 
+function parseRejected(text: string | null): RejectedChannels {
+  const out: SharedData = { categories: [], sources: {}, rejected: {} };
+  if (text == null) return out.rejected!;
+  try {
+    const v = JSON.parse(text) as unknown;
+    if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error('expected an object');
+    for (const [pid, tags] of Object.entries(v)) {
+      for (const [tag, keys] of Object.entries((tags ?? {}) as object)) {
+        for (const [key, reason] of Object.entries((keys ?? {}) as object)) {
+          if (reason === 'removed' || reason === 'unselected') setRejected(out, pid, tag, key, reason);
+        }
+      }
+    }
+  } catch (e) {
+    logger.warn('ignoring an unreadable admin data file', { key: 'rejected', error: (e as Error).message });
+  }
+  return out.rejected!;
+}
+
 export function parseShared(texts: Record<string, string | null | undefined>): SharedData {
   return {
     categories: parseOne('categories', texts[SHARED_FILES.categories] ?? null) as CategoryRecord[],
     sources: parseOne('sources', texts[SHARED_FILES.sources] ?? null) as Record<string, PlaylistSource>,
+    rejected: parseRejected(texts[SHARED_FILES.rejected] ?? null),
   };
 }
 
@@ -142,11 +184,29 @@ function merge3<T>(base: Map<string, T>, local: Map<string, T>, remote: Map<stri
 const byId = (list: CategoryRecord[]) => new Map(list.map((c) => [c.id, c]));
 const byKey = (rec: Record<string, PlaylistSource>) => new Map(Object.entries(rec));
 
+/** One record per channel, so channels rejected on two installations are merged rather than one list winning. */
+const byChannel = (rejected: RejectedChannels = {}) =>
+  new Map(
+    Object.entries(rejected).flatMap(([pid, tags]) =>
+      Object.entries(tags).flatMap(([tag, keys]) => Object.entries(keys).map(([key, reason]) => [JSON.stringify([pid, tag, key]), reason] as const)),
+    ),
+  );
+
+function mergeRejected(base: SharedData, local: SharedData, remote: SharedData): RejectedChannels {
+  const out: SharedData = { categories: [], sources: {}, rejected: {} };
+  for (const [id, reason] of merge3(byChannel(base.rejected), byChannel(local.rejected), byChannel(remote.rejected))) {
+    const [pid, tag, key] = JSON.parse(id) as [string, string, string];
+    setRejected(out, pid, tag, key, reason);
+  }
+  return out.rejected!;
+}
+
 /** Local changes since `base` re-applied on top of `remote` (local wins when both changed a record). */
 export function mergeShared(base: SharedData, local: SharedData, remote: SharedData): SharedData {
   return {
     categories: normaliseCategories([...merge3(byId(base.categories), byId(local.categories), byId(remote.categories)).values()]),
     sources: Object.fromEntries(merge3(byKey(base.sources), byKey(local.sources), byKey(remote.sources))),
+    rejected: mergeRejected(base, local, remote),
   };
 }
 
@@ -155,6 +215,7 @@ export function combineShared(primary: SharedData, extra: SharedData): SharedDat
   return {
     categories: normaliseCategories([...primary.categories, ...extra.categories]),
     sources: { ...extra.sources, ...primary.sources },
+    rejected: primary.rejected,
   };
 }
 
@@ -164,10 +225,10 @@ export function sharedChanged(key: SharedKey, base: SharedData, data: SharedData
 
 /** Reads the pre-repository files from DATA_DIR, if there are any. */
 export function readLegacyShared(dataDir: string): SharedData | null {
-  const files = KEYS.map((k) => path.join(dataDir, LEGACY_FILES[k]));
+  const files = LEGACY_KEYS.map((k) => path.join(dataDir, LEGACY_FILES[k]!));
   if (!files.some((f) => existsSync(f))) return null;
   const texts: Record<string, string | null> = {};
-  KEYS.forEach((k, i) => {
+  LEGACY_KEYS.forEach((k, i) => {
     try {
       texts[SHARED_FILES[k]] = readFileSync(files[i], 'utf8');
     } catch {
@@ -179,8 +240,8 @@ export function readLegacyShared(dataDir: string): SharedData | null {
 
 /** Keeps the old files as *.migrated so they are not merged again. */
 export function retireLegacyShared(dataDir: string) {
-  for (const k of KEYS) {
-    const f = path.join(dataDir, LEGACY_FILES[k]);
+  for (const k of LEGACY_KEYS) {
+    const f = path.join(dataDir, LEGACY_FILES[k]!);
     if (existsSync(f)) {
       renameSync(f, `${f}.migrated`);
       logger.info('admin data moved to the catalog repository working copy', { file: LEGACY_FILES[k], path: SHARED_FILES[k] });

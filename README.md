@@ -32,6 +32,7 @@ Repository analysis and design decisions: [`docs/IMPLEMENTATION_PLAN.md`](docs/I
 - Entries you don't edit keep their original lines. Unknown attributes, `#EXTVLCOPT`, `#EXTGRP` and Kodi `|headers` are kept as they are.
 - A **disabled channel** stays in the M3U file as `#GURALTV-DISABLED …` comment lines. The app and the CI ignore `#` lines, so the state lives in the repository, not in the admin.
 - A channel **disabled by the stream-check bot** ([english_telegram_bot](https://github.com/guralVetal/english_telegram_bot), `stream_checker.py`, daily at 08:05) also carries `guraltv-auto-off="<date>"`. Channels disabled by hand (without the attribute) are handled the same way: the bot updates their links, checks them and enables any channel whose stream works, so the attribute only tells who disabled it. To remove a channel for good, delete it. The admin shows them as **off by bot** (Stream Monitoring: *State* column, filter and *Off by bot* card; channel lists: tag and *State* filter; Categories: *Disabled* column split into *by bot* / *by hand*). Enabling or disabling a channel by hand removes the attribute.
+- The bot publishes **when and with what result it checked every stream** to `stream-status.json` in the separate `status` branch (one commit, overwritten every time; streams are identified by a hash of the URL). The admin reads it at startup and every 5 minutes, and shows the newer of the bot's check and its own, with who made it. At startup and after new bot results it also loads the latest catalog, unless there are unpublished changes. Checks made in the admin stay in that installation (`monitoring.json`).
 - The app keys favorites by its `StableKey`: `tvg-id`, otherwise the normalised name. The admin shows this key, keeps `tvg-id` when you edit, suggests a `tvg-id` for new channels, and warns before a change that would make users lose favorites.
 - Disabling a playlist sets `enabled: false`; the app then removes it from devices, and the playlist can be enabled again. **Deleting** a playlist (Playlists page menu, or *Delete* on its page; you type its id to confirm) removes it with its entries and import source from the working copy. A playlist that was never published simply disappears. A published one leaves `manifest.json` at the next publication and its file is deleted in the same commit; the app removes it from devices just as for a disabled one. Its id is added to `retiredPlaylistIds` in `manifest.json` (ignored by the app, the bot and `update_manifest.py`), so ids are never reused.
 - Each playlist gets a **short link** (`https://is.gd/gtv_<id>`) for typing on TVs and other IPTV players, shown with a copy button and a QR code on the Playlists page. It redirects to the branch URL, so it always serves the latest version and is created only once. It is stored as an optional `shortUrl` field in `manifest.json` (the app ignores unknown keys). It is created with a new playlist or at the next publication, and *Create short links* adds any that are missing. If is.gd is unavailable, publishing goes ahead anyway and the link is retried next time. Set `SHORTLINK_PROVIDER=none` to turn this off.
@@ -51,12 +52,13 @@ docker/    nginx configs (SPA server and reverse proxy)
 ```
 
 Operational data is kept as small JSON files in `DATA_DIR`, written atomically: `catalog.json` (working copy),
-`audit.json`, `monitoring.json`, `publications.json`, `settings.json`, `notifications.json`.
+`audit.json`, `monitoring.json`, `publications.json`, `settings.json`, `notifications.json`, `bot-status.json`.
 In Docker this directory is the `admin-data` volume.
 
 Admin data that every installation must share is kept in the catalog repository itself and published with the
 catalog (one commit, no new catalog version when only this data changed):
-`admin/categories.json` (category order and empty categories) and `admin/playlist-sources.json` (links and
+`admin/categories.json` (category order and empty categories), `admin/import-rejected.json` (channels turned down at
+imports, see [Rejected channels](#rejected-channels)) and `admin/playlist-sources.json` (links and
 Radio Browser settings playlists were imported from). On refresh, local unpublished changes to them are merged with
 the remote ones. Older installations kept these in `DATA_DIR/categories.json` and `playlist-sources.json`: they are
 folded into the working copy on the first start (renamed to `*.migrated`) and reach the repository with the next
@@ -217,6 +219,7 @@ The working copy and logs are kept in the volume. Back it up with
 | `SESSION_TTL_HOURS` | `12` | Session lifetime |
 | `COOKIE_SECURE` | `true` in production | `Secure` flag on the session cookie |
 | `GITHUB_OWNER` / `GITHUB_REPOSITORY` / `GITHUB_BRANCH` | `guralVetal` / `iptv-playlists` / `main` | Catalog repository |
+| `GITHUB_STATUS_BRANCH` | `status` | Branch the stream-check bot publishes its results to; `none` = do not read them |
 | `GITHUB_TOKEN` / `GITHUB_TOKEN_FILE` | — | Fine-grained PAT, Contents read/write |
 | `GITHUB_COMMITTER_NAME` / `_EMAIL` | token owner | Commit identity |
 | `CATALOG_RAW_PREFIX` | `https://raw.githubusercontent.com/<owner>/<repo>/<branch>/` | Prefix that playlist URLs must use (same rule as `update_manifest.py`) |
@@ -267,6 +270,18 @@ Three import modes:
 - **Replace everything** removes every current entry. Requires ticking the confirmation.
 
 For a link, the chosen categories are remembered with it, so *Update from link* pre-selects them. Ticking every category is remembered as "all", so categories that appear in the source later are included too. Categories new since the last import are marked *new*, and remembered ones that vanished from the source are listed in a warning.
+
+Going back from the review step to the categories keeps the ticks you made.
+
+### Rejected channels
+
+For a link or Radio Browser, the admin remembers per playlist and source which channels you turned down:
+- new channels you unticked in the review step (including with *Unselect … not working*);
+- channels you deleted from the playlist. One without a source mark counts for the playlist's current source.
+
+The next import from the same source shows them as **rejected earlier** and does not pre-select them. Select one to import it again; it is then no longer remembered as rejected. Unticking an URL update of a channel already in the playlist is not remembered. Channels are recognised by name and tag (tvg-id), so one renamed in the source or in the admin counts as new, and a changed link counts as a new source. File imports remember nothing.
+
+The list is `admin/import-rejected.json` in the catalog repository: it is part of the working copy, so publish it with the catalog. Discarding the changes discards new rejections too.
 
 ### Which source a channel belongs to
 

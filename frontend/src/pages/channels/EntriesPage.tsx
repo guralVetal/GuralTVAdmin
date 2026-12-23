@@ -34,7 +34,7 @@ import { entryBase, useAction, useCategories, useEntries, useEntryActions, useIn
 import { errorMessage } from '../../services/api';
 import { api } from '../../services/api';
 import type { ContentType, Entry } from '../../types';
-import { fmtAgo, truncate } from '../../utils/format';
+import { fmtAgo, fmtCheckedBy, fmtDate, truncate } from '../../utils/format';
 
 export function EntriesPage({ kind }: { kind: ContentType }) {
   const { modal, message } = App.useApp();
@@ -201,7 +201,7 @@ export function EntriesPage({ kind }: { kind: ContentType }) {
         ),
       },
       { title: 'Status', width: 110, render: (_, e) => <StatusTag status={e.monitoring.status} tip={e.monitoring.error ?? (e.monitoring.httpCode ? `HTTP ${e.monitoring.httpCode}` : undefined)} /> },
-      { title: 'Last checked', width: 120, responsive: ['xl'], render: (_, e) => <span className="muted small">{fmtAgo(e.monitoring.checkedAt)}</span> },
+      { title: 'Last checked', width: 120, responsive: ['xl'], render: (_, e) => <Tooltip title={e.monitoring.checkedAt ? `${fmtDate(e.monitoring.checkedAt)} ${fmtCheckedBy(e.monitoring.checkedBy)}` : undefined}><span className="muted small">{fmtAgo(e.monitoring.checkedAt)}</span></Tooltip> },
       {
         title: '',
         width: 144,

@@ -22,6 +22,8 @@ export interface CatalogRepoClient {
   readonly repoUrl: string;
   readonly branch: string;
   getHead(): Promise<CommitInfo>;
+  /** Commit another branch of the repository points to; null when there is no such branch. */
+  branchHead(branch: string): Promise<string | null>;
   /** Text of the files at a commit; null for a file that does not exist. */
   readFiles(ref: string, paths: string[]): Promise<Record<string, string | null>>;
   /** Paths changed between two commits. */
@@ -100,6 +102,16 @@ export class OctokitCatalogClient implements CatalogRepoClient {
       return this.toInfo(data);
     } catch (e) {
       wrap(e, 'read the branch head');
+    }
+  }
+
+  async branchHead(branch: string): Promise<string | null> {
+    try {
+      const { data } = await this.octokit.git.getRef({ ...this.base, ref: `heads/${branch}` });
+      return data.object.sha;
+    } catch (e) {
+      if ((e as { status?: number }).status === 404) return null;
+      wrap(e, `read the '${branch}' branch`);
     }
   }
 

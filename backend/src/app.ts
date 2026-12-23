@@ -14,6 +14,7 @@ import type { CatalogRepoClient } from './modules/github/client.js';
 import { githubRoutes } from './modules/github/github.routes.js';
 import { AuditLog } from './modules/history/audit.js';
 import { historyRoutes } from './modules/history/history.routes.js';
+import { BotStatusService } from './modules/monitoring/botStatus.js';
 import { monitoringRoutes } from './modules/monitoring/monitoring.routes.js';
 import { MonitoringService } from './modules/monitoring/monitoring.service.js';
 import { notificationRoutes } from './modules/notifications/notifications.routes.js';
@@ -41,7 +42,8 @@ export function createContext(
   const categories = new CategoriesService(catalog, audit);
   const shortLinks = new ShortLinkService(catalog, shortLinkProvider);
   const publishing = new PublishingService(config.dataDir, catalog, client, audit, notifications, shortLinks);
-  const monitoring = new MonitoringService(config.dataDir, catalog, settings, notifications, config.monitor.allowPrivateNetworks, checker);
+  const botStatus = new BotStatusService(config.dataDir, client, catalog, config.github.statusBranch);
+  const monitoring = new MonitoringService(config.dataDir, catalog, settings, notifications, config.monitor.allowPrivateNetworks, checker, botStatus);
   return {
     config,
     sessions: new SessionStore(config.session.ttlMs),
@@ -54,6 +56,7 @@ export function createContext(
     categories,
     publishing,
     monitoring,
+    botStatus,
     shortLinks,
   };
 }

@@ -82,8 +82,8 @@ export function withMonitoring(ctx: Ctx, v: EntryView) {
   return {
     ...v,
     monitoring: r
-      ? { status: r.status, httpCode: r.httpCode, responseTimeMs: r.responseTimeMs, checkedAt: r.checkedAt, lastOnlineAt: r.lastOnlineAt, error: r.error }
-      : { status: 'unknown', httpCode: null, responseTimeMs: null, checkedAt: null, lastOnlineAt: null, error: null },
+      ? { status: r.status, httpCode: r.httpCode, responseTimeMs: r.responseTimeMs, checkedAt: r.checkedAt, lastOnlineAt: r.lastOnlineAt, error: r.error, checkedBy: r.checkedBy ?? null }
+      : { status: 'unknown', httpCode: null, responseTimeMs: null, checkedAt: null, lastOnlineAt: null, error: null, checkedBy: null },
   };
 }
 

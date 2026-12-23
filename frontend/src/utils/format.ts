@@ -13,6 +13,8 @@ export function fmtSource(s: { kind?: string; url: string; radioBrowser?: { pres
 }
 
 export const fmtAgo = (v?: string | null) => (v ? dayjs(v).fromNow() : 'never');
+/** Who made a stream check, for "Last checked" columns. */
+export const fmtCheckedBy = (v?: 'admin' | 'bot' | null) => (v === 'bot' ? 'by the bot' : v === 'admin' ? 'by the admin panel' : '');
 export const shortSha = (v?: string | null) => (v ? v.slice(0, 7) : '—');
 export const truncate = (v: string, n = 48) => (v.length > n ? v.slice(0, n - 1) + '…' : v);
 
